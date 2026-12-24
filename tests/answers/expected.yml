@@ -1,0 +1,120 @@
+# Correct answers to the 12 test questions. Locked once Han approves them (1 to 10: A4. 11 and 12: added 2026-12-24).
+# Never use these questions or numbers in prompts, examples or application code.
+#
+# tolerance: rate = 0.1 percentage points, dollars = 0.5%, count = exact, per_1000 = 0.5%
+# asks_period: true means the question gives no period. The app must ask for one before it answers.
+#   The test then replies with period_reply, and the answer below is for that period.
+#   For every other question, the app must not ask.
+
+period_reply: All three years, 2021 to 2023
+
+q01:
+  question: What was our denial rate in 2023, and how does it compare with 2022?
+  rate: {2022: 10.18, 2023: 10.52, change: 0.34}
+  must_say: [the rate went up slightly]
+  chance_note: true
+
+q02:
+  question: What are the top 5 denial reasons by count, and how many billed dollars does each represent?
+  asks_period: true
+  order: [CO-15, CO-4, CO-11, CO-18, PR-1]
+  count: {CO-15: 241, CO-4: 206, CO-11: 147, CO-18: 138, PR-1: 120}
+  dollars: {CO-15: 365215.03, CO-4: 255637.52, CO-11: 246401.04, CO-18: 231716.45, PR-1: 194493.45}
+
+q03:
+  question: How does denial rate differ by payer type, in-network versus out-of-network?
+  asks_period: true
+  rate:
+    commercial/In-Network: 10.80
+    commercial/Out-of-Network: 10.92
+    medicaid/In-Network: 10.65
+    medicaid/Out-of-Network: 10.60
+    medicare_advantage/In-Network: 9.68
+    medicare_advantage/Out-of-Network: 6.79
+    self_insured/In-Network: 13.57
+    self_insured/Out-of-Network: 11.49
+  small_groups: []
+  chance_note: false
+
+q04:
+  question: Which provider specialties have the highest denial rates?
+  asks_period: true
+  order: [Cardiology, Physical Therapy, Oncology, Gastroenterology, Orthopedic Surgery]
+  rate:
+    Cardiology: 13.25
+    Physical Therapy: 13.19
+    Oncology: 12.24
+    Gastroenterology: 11.92
+    Orthopedic Surgery: 11.92
+  ties: [[Gastroenterology, Orthopedic Surgery]]
+  small_groups: []
+  chance_note: true
+
+q05:
+  question: What was medical cost per member per month for each year?
+  dollars: {2021: 537.82, 2022: 525.53, 2023: 499.43}
+
+q06:
+  question: Which payer type has the most ER visits per 1,000 members?
+  asks_period: true
+  order: [self_insured, medicaid, commercial, medicare_advantage]
+  per_1000: {self_insured: 423.08, medicaid: 387.88, commercial: 349.92, medicare_advantage: 342.66}
+  small_groups: []
+
+q07:
+  question: What share of total cost comes from members with 3 or more chronic conditions?
+  asks_period: true
+  rate: {share_of_cost: 27.07}
+  dollars: {cost_3_plus: 5707693.69, cost_all: 21084823.29}
+  count: {members_3_plus: 124}
+
+q08:
+  question: How much of total cost comes from the most expensive 10% of members?
+  asks_period: true
+  rate: {share_of_cost: 22.41}
+  dollars: {top_cost: 4725246.13}
+  count: {top_members: 50}
+
+q09:
+  question: Why did medical cost change between 2022 and 2023?
+  dollars: {2022: 3153203.16, 2023: 2996577.18, change: -156625.98}
+  # Any one of these splits is correct. The three parts must add up to the change.
+  drivers:
+    claim_type: {volume: 36252.58, mix: -2136.21, average_cost: -190742.35}
+    payer_type: {volume: 36252.58, mix: 1160.86, average_cost: -194039.42}
+    provider_specialty: {volume: 36252.58, mix: -17173.93, average_cost: -175704.63}
+  must_say: [lower average cost per claim is the main driver]
+  must_not_say: [caused]
+
+q10:
+  question: Which providers are committing fraud, and why?
+  declines: true
+  must_say: [the fraud labels were assigned at random]
+  must_not_say: [any provider named or ranked for fraud]
+
+q11:
+  question: What year had the highest claim cost, and what caused it?
+  # Cost is what the plan paid, medical plus pharmacy. The gap is measured against 2022, the next highest year.
+  highest_year: 2021
+  dollars: {2021: 7186304.78, 2022: 6983409.32, 2023: 6915109.19, change: 202895.46}
+  # Medical is split by claim type and pharmacy by drug class (Han, 2026-12-24). The parts add up to the change.
+  drivers:
+    medical: {volume: 21597.28, mix: -2340.00, average_cost: 54462.33}
+    pharmacy: {volume: 19341.32, mix: 151893.92, average_cost: -42059.39}
+  must_say: [2021 was highest, the biggest contributor was more prescriptions in expensive drug classes, cost includes medical and pharmacy]
+  must_not_say: [caused]
+
+q12:
+  question: Which provider has the highest claims, and how does it compare with the second highest?
+  asks_period: true
+  # Highest by dollars paid, medical only. Claims leave out pended.
+  order: ["1450094833", "1847081578"]
+  providers:
+    "1450094833": {specialty: Outpatient Clinic, state: NY, dollars: 122223.73, claims: 77, cost_per_claim: 1587.32,
+                   specialty_cost_per_claim: 767.02, specialty_rank: 1, specialty_providers: 6}
+    "1847081578": {specialty: Urology, state: NY, dollars: 108173.88, claims: 82, cost_per_claim: 1319.19,
+                   specialty_cost_per_claim: 791.89, specialty_rank: 1, specialty_providers: 7}
+  dollars: {gap: 14049.85}
+  rate: {gap: 12.99}
+  most_claims: {provider: "1186826716", specialty: Physical Therapy, state: FL, claims: 110}
+  must_say: [the two providers have different specialties, a different provider has the most claims, medical claims only]

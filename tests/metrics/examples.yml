@@ -1,0 +1,22 @@
+# One worked example per metric: Texas members in 2021. Not shown to the agents.
+scope: {year: 2021, state: TX}
+results:
+  denial_rate: 10.51
+  denied_dollars: 144572.41
+  medical_paid: 619443.36
+  pharmacy_paid: 798857.38
+  total_cost: 1418300.74
+  member_months: 1056
+  medical_pmpm: 586.59
+  pharmacy_pmpm: 756.49
+  total_pmpm: 1343.09
+  er_visits: 28
+  er_visits_per_1000: 318.18
+  inpatient_admissions: 124
+  inpatient_admissions_per_1000: 1409.09
+  avg_days_to_adjudicate: 25.18
+  medical_member_cost: 77578.35
+  denied_claims: 81
+  claim_count: 794
+  cost_per_claim: 803.43
+  claims_per_member: 9.02

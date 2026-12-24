@@ -1,0 +1,283 @@
+"""Checks that run on every result, whether our code or a model wrote the query."""
+
+import re
+from dataclasses import dataclass
+from datetime import date
+
+import sqlglot
+from sqlglot import exp
+
+from claims.build_sql import grouped, metric_sql
+from claims.lineage import CannotTrace, claims_behind
+from claims.plan import Catalog, Plan
+from claims.safety.database import Database, QueryFailed, Result
+
+ADDS_UP = {"dollars", "claims", "visits", "admissions", "member months"}
+CLAIM_IDS = {"claim_id", "rx_claim_id"}
+
+
+class CheckFailed(Exception):
+    pass
+
+
+@dataclass
+class GroupSize:
+    claims: int | None  # None when the result is about members only, so there are no claims to count
+    members: int
+    denied: int = 0
+    one_claim: bool = False  # the row is a single claim that was looked up, not a group to generalize from
+
+    def is_small(self, rule: dict) -> bool:
+        return not self.one_claim and (self.members < rule["min_members"] or self.members < rule["min_members"] or (self.claims is not None and self.claims < rule["min_claims"]))
+
+
+def group_label(key) -> str:
+    return key.isoformat()[:7] if isinstance(key, date) else str(key)
+
+
+def rates_in_range(values: list, unit: str) -> str:
+    if unit != "percent":
+        return "not a rate"
+    if bad := [v for v in values if v is not None and not 0 <= float(v) <= 100]:
+        raise CheckFailed(f"A rate must be between 0 and 100%, but one is {float(bad[0]):.2f}.")
+    return "ok"
+
+
+def _same(a, b) -> bool:
+    return abs(float(a) - float(b)) <= 1e-6 * max(1.0, abs(float(b)))
+
+
+def metric_groups_add_up(catalog: Catalog, plan: Plan, db: Database, result: Result) -> str:
+    additive = [m for m in plan.metrics if catalog.metrics[m]["unit"] in ADDS_UP]
+    if not plan.group_by or not additive:
+        return "not needed"
+    total = db.run(metric_sql(catalog, plan.model_copy(update={"group_by": [], "metrics": additive}))).rows[0]
+    for m, want in zip(additive, total):
+        at = result.columns.index(m)
+        if not _same(sum(r[at] or 0 for r in result.rows), want or 0):
+            raise CheckFailed(f"The groups of {m} do not add up to the total.")
+    return "ok"
+
+
+def custom_groups_add_up(sql: str, db: Database, result: Result, groups: list[str], adds_up: bool) -> str:
+    """Run the same query without its groups and compare the totals. Only possible for a plain grouped SELECT."""
+    if not groups or not adds_up:
+        return "not needed"
+    tree = sqlglot.parse_one(sql, read="duckdb")
+    if not isinstance(tree, exp.Select) or not tree.args.get("group") or tree.args.get("having") or tree.args.get("limit"):
+        return "could not be checked for this kind of query"
+    whole = tree.copy()
+    whole.set("expressions", [e for e in whole.expressions if e.alias_or_name.lower() == "value"])
+    for part in ("group", "order"):
+        whole.set(part, None)
+    try:
+        total = db.run(whole.sql(dialect="duckdb")).rows[0][0]
+    except QueryFailed:
+        return "could not be checked for this kind of query"
+    at = result.columns.index("value")
+    if not _same(sum(r[at] or 0 for r in result.rows), total or 0):
+        raise CheckFailed("The groups do not add up to the total. A claim is counted in two groups, or some are missing.")
+    return "ok"
+
+
+def joins_repeat_no_claims(sql: str, db: Database) -> str:
+    """For every join that touches claims, count the claims with and without repeats."""
+    tree = sqlglot.parse_one(sql, read="duckdb")
+    steps = tree.args.get("with_") or tree.args.get("with")
+    prefix = steps.sql(dialect="duckdb") + " " if steps else ""
+    bodies = {c.alias.lower(): c.this for c in tree.find_all(exp.CTE)}
+    checked = False
+    for select in tree.find_all(exp.Select):
+        if not select.args.get("joins"):
+            continue
+        origin = select.args.get("from_") or select.args.get("from")
+        for source in [origin.this] + [j.this for j in select.args["joins"]]:
+            if isinstance(source, exp.Subquery):
+                raise CheckFailed("Put each subquery that is joined into its own named step (CTE).")
+            name = source.sql(dialect="duckdb", comments=False).split(" AS ")[0]
+            columns = {c.lower() for c in db.run(f"{prefix}SELECT * FROM {name} LIMIT 0").columns}
+            ids = columns & CLAIM_IDS
+            body = bodies.get(source.name.lower()) if not source.db else None
+            if not ids:
+                lists_claims = body is not None and isinstance(body, exp.Select) and not body.args.get("group") \
+                    and not body.args.get("distinct") and not body.find(exp.AggFunc) and any(t.name.startswith("fact_") for t in body.find_all(exp.Table))
+                if lists_claims:
+                    raise CheckFailed("A step that lists claims and is then joined must keep claim_id (or rx_claim_id).")
+                continue
+            one = f"{source.alias_or_name}.{sorted(ids)[0]}"
+            probe = select.copy()
+            for part in ("with", "with_", "group", "having", "order", "limit", "distinct", "qualify", "windows"):
+                probe.set(part, None)
+            probe.set("expressions", [sqlglot.parse_one(f"count({one})"), sqlglot.parse_one(f"count(DISTINCT {one})")])
+            try:
+                rows, claims = db.run(prefix + probe.sql(dialect="duckdb")).rows[0]
+            except QueryFailed:
+                raise CheckFailed("The joins could not be checked for repeated claims. Use named steps (CTEs) "
+                                  "instead of subqueries that refer to the outer query.") from None
+            if rows != claims:
+                raise CheckFailed("A join repeats claims, which inflates the result. Add up each table in its own step first.")
+            checked = True
+    return "ok" if checked else "no joins on claims"
+
+
+MEMBER_NUMBERS = {"age", "hcc_risk_score", "n_chronic_conditions"}
+MEMBER_MONEY = {"member_deductible", "member_copay", "member_coinsurance", "member_oop"}
+MONEY = {"billed_amount", "allowed_amount", "paid_amount", "cob_amount"} | MEMBER_MONEY
+STATUS_WORDS = re.compile(r"\b(status\w*|paid|denied|denials?|adjusted|pend\w*|decided|decisions?|settled|approved)\b", re.I)
+
+
+def members_counted_once(sql: str, db: Database) -> str:
+    """An average of something about members, such as age, must count each member once, not once per claim."""
+    tree = sqlglot.parse_one(sql, read="duckdb")
+    steps = tree.args.get("with_") or tree.args.get("with")
+    prefix = steps.sql(dialect="duckdb") + " " if steps else ""
+    checked = False
+    for select in tree.find_all(exp.Select):
+        about = [c for e in select.expressions for f in e.find_all(exp.AggFunc) for c in f.find_all(exp.Column)
+                 if c.name.lower() in MEMBER_NUMBERS and f.find_ancestor(exp.Select) is select]
+        if not about:
+            continue
+        probe = select.copy()
+        for part in ("with", "with_", "group", "having", "order", "limit", "distinct", "qualify", "windows"):
+            probe.set(part, None)
+        member = f"{about[0].table}.member_id" if about[0].table else "member_id"
+        probe.set("expressions", [sqlglot.parse_one("count(*)"), sqlglot.parse_one(f"count(DISTINCT {member})")])
+        fix = "First list each member once in its own step (SELECT DISTINCT member_id), then join only mart.dim_member to that. Keep member_id as a column in every step."
+        try:
+            rows, members = db.run(prefix + probe.sql(dialect="duckdb")).rows[0]
+        except QueryFailed:  # this step has no member_id column, so trace its members instead
+            try:
+                if tree.find(exp.Group):
+                    raise CannotTrace
+                probe.set("expressions", [sqlglot.parse_one("count(*)")])
+                rows, members = db.run(prefix + probe.sql(dialect="duckdb")).rows[0][0], claims_behind(sql, [], db)[()][1]
+            except (QueryFailed, CannotTrace):
+                raise CheckFailed(f"It could not be checked that each member counts once. {fix}") from None
+        if rows != members:
+            raise CheckFailed(f"Members with several claims are counted several times. {fix}")
+        checked = True
+    return "ok" if checked else "not needed"
+
+
+def right_statuses(sql: str, question: str, db: Database) -> str:
+    """House rules. Money leaves out Pended claims, and member costs leave out Denied ones too (both approved in A3).
+    Things that happened count every status."""
+    tree = sqlglot.parse_one(sql, read="duckdb")
+    if not any(t.name.lower() == "fact_medical_claim" for t in tree.find_all(exp.Table)):
+        return "pharmacy claims have no status"
+    steps = tree.args.get("with_") or tree.args.get("with")
+    prefix = steps.sql(dialect="duckdb") + " " if steps else ""
+    money_used, notes = False, []
+    for select in tree.find_all(exp.Select):
+        used = {c.name.lower() for c in select.find_all(exp.Column) if c.find_ancestor(exp.Select) is select} & MONEY
+        origin = select.args.get("from_") or select.args.get("from")
+        if not used or not origin:
+            continue
+        sources = [origin.this] + [x.this for x in select.args.get("joins") or []]
+        claims = next((x for x in sources if x.name.lower() == "fact_medical_claim"), None)
+        if claims is None:
+            continue
+        money_used = True
+        wrong = [] if re.search(r"\bpend", question, re.I) else ["Pended"]
+        if used & MEMBER_MONEY and not re.search(r"\b(denied|denials?)\b", question, re.I):
+            wrong.append("Denied")
+        if not wrong:
+            continue
+        probe = select.copy()
+        for part in ("with", "with_", "group", "having", "order", "limit", "distinct", "qualify", "windows"):
+            probe.set(part, None)
+        listed = ", ".join(f"'{w}'" for w in wrong)
+        probe.set("expressions", [sqlglot.parse_one(
+            f"count(*) FILTER (WHERE {claims.alias_or_name}.claim_status IN ({listed}))", read="duckdb")])
+        try:
+            found = db.run(prefix + probe.sql(dialect="duckdb")).rows[0][0]
+        except QueryFailed:
+            raise CheckFailed("The claim statuses could not be checked. Use named steps (CTEs).") from None
+        if found:
+            why = "member costs on denied and pended claims are not reliable" if "Denied" in wrong else "their amounts are not settled"
+            raise CheckFailed(f"Leave out {' and '.join(wrong)} claims in WHERE, because {why}.")
+        notes.append(f"{' and '.join(wrong).lower()} left out")
+    if money_used:
+        return "; ".join(dict.fromkeys(notes)) or "as the question asks"
+    if STATUS_WORDS.search(question):
+        return "as the question asks"
+    if any(c.name.lower() == "claim_status" for c in tree.find_all(exp.Column)):
+        raise CheckFailed("This counts things that happened, so count every claim status. Do not filter on claim_status.")
+    return "every status counted"
+
+
+OTHER_AMOUNTS = {"billed_amount", "allowed_amount", "gross_amount_due", "ingredient_cost"}
+COST_WORDS = re.compile(r"\b(costs?|costly|costliest|expensive|cheap\w*|spend\w*|spent)\b", re.I)
+AMOUNT_NAMED = re.compile(r"\b(bill\w*|charge\w*|allowed|gross|full price|list price|ingredient|dispensing|co-?pay\w*|deductibles?|co-?insurance"
+                          r"|out[- ]of[- ]pocket|members? (paid|pays?|costs?))\b", re.I)
+
+
+def cost_is_paid(sql: str, question: str) -> str:
+    """Approved rule: cost means what the plan paid, unless the user names another amount."""
+    if not COST_WORDS.search(question) or AMOUNT_NAMED.search(question):
+        return "not needed"
+    used = {c.name.lower() for c in sqlglot.parse_one(sql, read="duckdb").find_all(exp.Column)}
+    if used & OTHER_AMOUNTS:
+        raise CheckFailed("Cost means what the plan paid. Use paid_amount for medical claims and plan_paid for pharmacy claims, not "
+                          f"{', '.join(sorted(used & OTHER_AMOUNTS))}.")
+    return "what the plan paid" if used & {"paid_amount", "plan_paid"} else "not needed"
+
+
+def is_dollars(sql: str) -> bool:
+    """True when the value is plainly an amount of money: only money columns, and nothing divided by hand."""
+    tree = sqlglot.parse_one(sql, read="duckdb")
+    value = next((e for e in tree.expressions if e.alias_or_name.lower() == "value"), None) if isinstance(tree, exp.Select) else None
+    if value is None or value.find(exp.Div, exp.Count, exp.Case, exp.Window):
+        return False
+    used = {c.name.lower() for c in value.find_all(exp.Column)}
+    return bool(used) and used <= MONEY | {"plan_paid", "gross_amount_due", "copay_amount", "ingredient_cost", "dispensing_fee", "dir_fee_amount"}
+
+
+def year_is_service_year(sql: str, question: str) -> str:
+    """Approved rule: a year means the service year (medical) or fill year (pharmacy), unless the user says otherwise."""
+    if re.search(r"\b(adjudicat\w+|decided|decision dates?|processed|(paid|payment) dates?)\b", question, re.I):
+        return "as the question asks"
+    tree = sqlglot.parse_one(sql, read="duckdb")
+    tables = {t.name.lower() for t in tree.find_all(exp.Table)}
+    columns = {c.name.lower() for c in tree.find_all(exp.Column)}
+    if columns & {"adjudication_date", "paid_date"}:
+        raise CheckFailed("Use the service year (service_year) or fill year (fill_year), not the date a claim was decided or paid.")
+    for table, column in (("fact_medical_claim", "service_year"), ("fact_pharmacy_claim", "fill_year")):
+        if table in tables and column not in columns:
+            raise CheckFailed(f"Filter {table} on {column} to set the period.")
+    return "service or fill year"
+
+
+def readable_groups(sql: str) -> str:
+    """Weekdays and months must be names. Codes such as 0 to 6 get matched to the wrong day in the text."""
+    tree = sqlglot.parse_one(sql, read="duckdb")
+    coded = any(isinstance(n, (exp.DayOfWeek, exp.DayOfWeekIso)) for n in tree.find_all(exp.Func)) \
+        or any(re.search(r"%[wu]", n.this) for n in tree.find_all(exp.Literal) if n.is_string) \
+        or any(str(n.this).upper() in ("DOW", "ISODOW", "DAYOFWEEK", "WEEKDAY") for n in tree.find_all(exp.Extract))
+    if coded:
+        raise CheckFailed("Return weekdays as names, using dayname(date), not as numbers.")
+    return "ok"
+
+
+def fraud_only_counted(sql: str, groups: list[str]) -> str:
+    """Data rule: fraud labels may be counted, never ranked, broken down or used to list claims."""
+    tree = sqlglot.parse_one(sql, read="duckdb")
+    if not any(c.name.lower().startswith("fraud_label") for c in tree.find_all(exp.Column)):
+        return "not used"
+    if groups or tree.find(exp.Group, exp.Window):
+        raise CheckFailed("Fraud labels are random. They may be counted in total, but not split by group.")
+    return "counted only"
+
+
+def group_sizes(catalog: Catalog, plan: Plan, db: Database) -> dict[tuple, GroupSize]:
+    """Claims and members behind each group of an approved metric. Pended claims count only if the metric counts every status."""
+    pharmacy = all(set(catalog.metrics[m]["breakdowns"]) & {"pharmacy_claim"} or m == "pharmacy_pmpm" for m in plan.metrics)
+    source = "mart.fact_pharmacy_claim" if pharmacy else "mart.fact_medical_claim"
+    every_status = not any("claim_status" in catalog.formula_text(m) for m in plan.metrics)
+    settled = "TRUE" if pharmacy or every_status else "claim_status <> 'Pended'"
+    denied = "FALSE" if pharmacy else "claim_status = 'Denied'"
+    sql = grouped(catalog, plan, source,
+                  f"count(*) FILTER (WHERE {settled}), count(DISTINCT member_id) FILTER (WHERE {settled}), "
+                  f"count(*) FILTER (WHERE {denied})")
+    n = len(plan.group_by)
+    return {tuple(group_label(k) for k in r[:n]): GroupSize(*r[n:]) for r in db.run(sql).rows}

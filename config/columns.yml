@@ -1,0 +1,124 @@
+# What every column the agents can see means. The Planner, SQL Analyst and Checker all read this file.
+# Sources: the dataset's own description, and checks against the full data.
+# Han confirmed the meanings of care_management_flag, elective_flag, high_cost_flag, compounded_flag and early_refill_flag
+# on 2026-12-23. The dataset names them but does not explain them.
+
+dim_member:
+  about: One row per member. 500 members, all enrolled for the whole of 2021 to 2023. Values do not change over time.
+  columns:
+    member_id: Identifies the member. Use it to join to claims.
+    age: Age in years, one value per member. Count each member once in an average.
+    age_band: Age group.
+    sex: F or M.
+    race_ethnicity: Race and ethnicity.
+    state: Where the member lives, as a two-letter code such as TX.
+    payer_type: Kind of insurance - commercial, medicaid, medicare_advantage or self_insured (an employer pays the claims itself).
+    plan_type: Plan design, such as HMO or PPO.
+    income_band: Household income compared with the federal poverty level (FPL).
+    dual_eligible_flag: 1 if the member has both Medicare and Medicaid. In this data they are all under medicare_advantage.
+    lis_flag: 1 if the member gets the Medicare low-income subsidy for drugs. In this data it is also 1 for every medicaid member.
+    hcc_risk_score: Expected cost compared with average. 1.0 is average, higher is sicker. One value per member, so count each member once in an average.
+    n_chronic_conditions: Number of long-term conditions, 0 to 6. One value per member.
+    care_management_flag: 1 if the member is in a care management program.
+    enrollment_start: Date coverage began. For counting enrolled members in a period, use member_month instead.
+    enrollment_end: Date coverage ended.
+
+dim_provider:
+  about: One row per provider. 150 doctors, facilities and other providers.
+  columns:
+    provider_npi: Identifies the provider. Join to fact_medical_claim.rendering_npi.
+    provider_type: Broad group - PCP (primary care), Specialist, Hospital/Facility or Ancillary (such as labs and home health).
+    specialty: The provider's specialty. The same as provider_specialty on the claim.
+    state: Where the provider is. This is not where the member lives; for that use dim_member.state.
+    network_status: Whether the provider has a contract with the plan.
+
+dim_denial_code:
+  about: Lookup of the 10 denial codes.
+  columns:
+    denial_code: Code on denied claims, such as CO-15. Join to fact_medical_claim.denial_code.
+    denial_reason: What the code means in plain words.
+
+fact_medical_claim:
+  about: One row per medical claim. Does not include prescriptions.
+  columns:
+    claim_id: Identifies the claim.
+    member_id: The member treated. Join to dim_member.
+    claim_type: Professional (such as office visits), Institutional-OP (outpatient facility) or Institutional-IP (inpatient stay).
+    claim_status: Paid, Denied, Adjusted (paid after a change) or Pended (no decision yet).
+    service_date_from: First day of service. Weekdays and months come from this date.
+    service_date_to: Last day of service.
+    adjudication_date: When the plan decided the claim. Never use it to choose the year of service.
+    service_year: Year of service. Use this column for the period.
+    service_month: First day of the month of service.
+    rendering_npi: The provider who gave the care. This is what "provider" means. Join to dim_provider.provider_npi.
+    provider_specialty: Specialty of that provider.
+    network_status: In-Network or Out-of-Network.
+    primary_icd10_cm: Main diagnosis code. Unrelated to the procedure in this made-up data.
+    dx2: Second diagnosis code.
+    cpt_code: Procedure code. Unrelated to the diagnosis in this made-up data.
+    cpt_category: Kind of procedure - E&M (office and hospital visits), Surgery, Radiology, Pathology/Lab or Medicine.
+    drg_code: Payment group for an inpatient stay. Empty on other claims.
+    mdc_code: Body-system group for an inpatient stay. Empty on other claims.
+    revenue_code: Hospital department code. Empty on Professional claims.
+    place_of_service: Code for where the care was given. Do not use 21 to find inpatient stays; use claim_type.
+    pos_description: Where the care was given, in words.
+    service_units: Units of service billed on the claim, 1 to 3. Add these up for units; count claims for claims.
+    length_of_stay: Days in hospital. It is 0 on every claim that is not Institutional-IP, so filter on that type before averaging.
+    billed_amount: What the provider asked for. Leave out Pended.
+    allowed_amount: The price the plan agreed for the service. Leave out Pended.
+    paid_amount: What the plan paid. This is what "cost" means. Leave out Pended.
+    member_deductible: Part the member pays before the plan starts paying. One part of member_oop. Leave out Denied and Pended.
+    member_copay: Fixed amount the member pays. One part of member_oop. Leave out Denied and Pended.
+    member_coinsurance: Percentage share the member pays. One part of member_oop. Leave out Denied and Pended.
+    member_oop: Everything the member pays - deductible + copay + coinsurance exactly. Not copays alone. Leave out Denied and Pended.
+    cob_amount: Paid by the member's other insurance. Leave out Pended.
+    denial_code: Why the claim was denied. Empty unless claim_status is Denied.
+    auth_required_flag: 1 if the service needed approval in advance (prior authorization).
+    er_flag: 1 if the care was in an emergency room. Several claims can belong to one visit; a visit is one member on one date.
+    preventive_flag: 1 for preventive care, such as screenings.
+    elective_flag: 1 for planned care that is not urgent.
+    high_cost_flag: 1 for an unusually expensive claim. In this data, every one was billed above 10000 dollars.
+    readmission_flag_30d: 1 if the stay began within 30 days of an earlier stay. Only on inpatient claims.
+    fraud_label: 1 on claims labeled as fraud at random. May only be counted in total, never split, ranked or explained.
+    dq_member_cost_above_allowed: 1 if member_oop is more than allowed_amount. Our own data quality mark.
+    dq_paid_plus_member_not_allowed: 1 if paid_amount + member_oop is not allowed_amount. Our own data quality mark.
+    dq_adjudicated_before_service_end: 1 if the claim was decided before the service ended. Our own data quality mark.
+
+fact_pharmacy_claim:
+  about: One row per filled prescription. There is no claim status, and no link to doctors or pharmacies.
+  columns:
+    rx_claim_id: Identifies the prescription fill.
+    member_id: The member who got the drug. Join to dim_member.
+    fill_date: When the prescription was filled.
+    paid_date: When the plan paid. Never use it to choose the year.
+    supply_end_date: Day the supply runs out - always fill_date + days_supply.
+    fill_year: Year of the fill. Use this column for the period.
+    fill_month: First day of the month of the fill.
+    ndc_11: Drug package code. Made up; use drug_name_generic or therapeutic_class for analysis.
+    drug_name_generic: Generic name and strength.
+    drug_name_brand: Brand name for the same drug. It does not mean the brand version was dispensed.
+    therapeutic_class: Kind of drug, such as Statins.
+    atc_code: International drug class code.
+    formulary_tier: Price level of the drug, 1 (cheapest copay) to 4 (specialty drugs).
+    days_supply: Days the fill lasts - 7, 30, 60 or 90.
+    quantity_dispensed: Units of the drug given, such as tablets.
+    refill_number: 0 for the first fill, then 1, 2 and so on.
+    pharmacy_type: Retail, Mail Order, Specialty or LTC (long-term care).
+    specialty_rx_flag: 1 for a specialty drug. The same as formulary_tier 4.
+    compounded_flag: 1 if the pharmacy mixed the drug to order.
+    early_refill_flag: 1 if it was refilled before the last supply should have run out.
+    ingredient_cost: Price of the drug itself.
+    dispensing_fee: Fee to the pharmacy for filling it.
+    gross_amount_due: Full price - ingredient_cost + dispensing_fee exactly.
+    copay_amount: What the member paid at the pharmacy.
+    plan_paid: What the plan paid - gross_amount_due - copay_amount - dir_fee_amount, never below 0. This is what pharmacy "cost" means.
+    dir_fee_amount: Money the pharmacy gives back to the plan. Already taken off plan_paid.
+    fraud_label_rx: 1 on fills labeled as fraud at random. May only be counted in total, never split, ranked or explained.
+    dq_copay_above_gross: 1 if the copay is more than the full price. Our own data quality mark.
+
+member_month:
+  about: One row per member for each month enrolled. Used for per-month and per-1,000 rates. Rows are months, not members.
+  columns:
+    member_id: The member. Count different member_id values for a number of members.
+    month_start: First day of the month.
+    year: Year of the month.

@@ -1,0 +1,253 @@
+# The approved meaning of every metric. Agents use these definitions and never write their own version.
+# Worked examples are kept in tests/metrics/examples.yml, not here, because agents read this file.
+#
+# How to read a metric
+#   source + expression     one table: SELECT <expression> FROM <source>
+#   numerator / denominator each worked out on its own table, for the same group and period, then divided.
+#                           Never join the tables first: that repeats claims and inflates the total.
+#   rate_parts              names for the top and bottom number of a rate
+#   scale                   multiply numerator / denominator by this
+#   parts                   add these metrics together, each worked out separately
+
+rules:
+  date: Service date for medical claims and fill date for pharmacy claims, unless the user says otherwise.
+  period: >-
+    If the question does not say which period it covers, ask. Offer 2021, 2022, 2023,
+    all three years combined, or each year side by side. Side by side means a separate result for each year,
+    with the small-group and chance rules applied to each year on its own.
+    Never choose a period for the user. Do not ask when the question names a period, asks for each year,
+    or has to be declined anyway.
+  fraud: Claims labeled as fraud stay in every total.
+  small_group: {min_claims: 30, min_members: 10, action: Show with a warning. Do not rank.}
+  chance_note:
+    applies_to: [denial_rate]
+    method: Chi-square test across the groups compared
+    show_when: p-value is 0.05 or higher
+    text: Differences this size could be chance.
+
+# Groupings. member: from dim_member, joined on member_id. claim: columns on the claim itself.
+breakdowns:
+  time: [year, month]
+  member: [payer_type, plan_type, age_band, sex, state, income_band, n_chronic_conditions]
+  medical_claim: [claim_type, cpt_category, provider_specialty, network_status, pos_description]
+  denial: [denial_code]
+  pharmacy_claim: [therapeutic_class, drug_name_generic, formulary_tier, pharmacy_type, specialty_rx_flag]
+
+metrics:
+  denial_rate:
+    name: Denial rate
+    meaning: Share of decided medical claims that were denied.
+    unit: percent
+    source: mart.fact_medical_claim
+    expression: >-
+      100.0 * count(*) FILTER (WHERE claim_status = 'Denied')
+      / nullif(count(*) FILTER (WHERE claim_status IN ('Paid', 'Denied', 'Adjusted')), 0)
+    breakdowns: [time, member, medical_claim]
+    caveats:
+      - Pended claims are left out because they have no decision yet.
+      - Counts claims, not dollars.
+    # The two numbers inside the rate can be asked for on their own. Code takes them from the expression above.
+    rate_parts:
+      top:
+        name: Denied claims
+        meaning: Number of medical claims that were denied.
+        unit: claims
+        caveats: [Medical claims only. Pharmacy claims have no status in this data.]
+      bottom:
+        name: Decided claims
+        meaning: Number of medical claims with a decision (paid, denied or adjusted).
+        unit: claims
+        caveats: [Medical claims only. Pharmacy claims have no status in this data., Pended claims are left out because they have no decision yet.]
+
+  denied_dollars:
+    name: Denied dollars
+    meaning: What providers billed on denied claims.
+    unit: dollars
+    source: mart.fact_medical_claim
+    expression: coalesce(sum(billed_amount) FILTER (WHERE claim_status = 'Denied'), 0)
+    breakdowns: [time, member, medical_claim, denial]
+    caveats:
+      - Billed amounts are higher than what the plan would have paid, so this is not money saved or lost.
+
+  medical_paid:
+    name: Medical paid
+    meaning: What the plan paid on settled medical claims.
+    unit: dollars
+    source: mart.fact_medical_claim
+    expression: coalesce(sum(paid_amount) FILTER (WHERE claim_status <> 'Pended'), 0)
+    breakdowns: [time, member, medical_claim]
+    caveats:
+      - Pended claims are left out because they are not settled, although the data shows a paid amount on them.
+
+  pharmacy_paid:
+    name: Pharmacy paid
+    meaning: What the plan paid on pharmacy claims, after copay and DIR fees.
+    unit: dollars
+    source: mart.fact_pharmacy_claim
+    expression: coalesce(sum(plan_paid), 0)
+    breakdowns: [time, member, pharmacy_claim]
+    caveats:
+      - DIR fees are already taken off.
+
+  total_cost:
+    name: Total cost of care
+    meaning: Medical paid plus pharmacy paid.
+    unit: dollars
+    parts: [medical_paid, pharmacy_paid]
+    breakdowns: [time, member]
+    caveats:
+      - What the plan paid. It does not include what members paid.
+
+  member_months:
+    name: Member months
+    meaning: Number of members enrolled on the first day of each month, added up over the months.
+    unit: member months
+    source: mart.member_month
+    expression: count(*)
+    breakdowns: [time, member]
+    caveats:
+      - Every member is enrolled for all of 2021 to 2023, so this is always 500 a month.
+
+  medical_pmpm:
+    name: Medical cost per member per month
+    meaning: Medical paid divided by member months.
+    unit: dollars per member per month
+    numerator: medical_paid
+    denominator: member_months
+    scale: 1
+    breakdowns: [time, member]
+    caveats:
+      - The member months must cover the same members and period as the cost, including members with no claims.
+
+  pharmacy_pmpm:
+    name: Pharmacy cost per member per month
+    meaning: Pharmacy paid divided by member months.
+    unit: dollars per member per month
+    numerator: pharmacy_paid
+    denominator: member_months
+    scale: 1
+    breakdowns: [time, member]
+    caveats:
+      - The member months must cover the same members and period as the cost, including members with no claims.
+
+  total_pmpm:
+    name: Total cost per member per month
+    meaning: Total cost of care divided by member months.
+    unit: dollars per member per month
+    numerator: total_cost
+    denominator: member_months
+    scale: 1
+    breakdowns: [time, member]
+    caveats:
+      - The member months must cover the same members and period as the cost, including members with no claims.
+
+  er_visits:
+    name: ER visits
+    meaning: Days on which a member had at least one emergency room claim.
+    unit: visits
+    source: mart.fact_medical_claim
+    expression: count(DISTINCT (member_id, service_date_from)) FILTER (WHERE er_flag = 1)
+    breakdowns: [time, member]
+    caveats:
+      - Counts visits whatever the claim status, because the visit happened even if the claim was denied.
+
+  er_visits_per_1000:
+    name: ER visits per 1,000 members
+    meaning: Yearly rate of ER visits for every 1,000 members.
+    unit: visits per 1,000 members per year
+    numerator: er_visits
+    denominator: member_months
+    scale: 12000
+    breakdowns: [time, member]
+    caveats:
+      - A yearly rate, so it can be compared across periods of any length.
+
+  inpatient_admissions:
+    name: Inpatient admissions
+    meaning: Days on which a member started an inpatient stay.
+    unit: admissions
+    source: mart.fact_medical_claim
+    expression: count(DISTINCT (member_id, service_date_from)) FILTER (WHERE claim_type = 'Institutional-IP')
+    breakdowns: [time, member]
+    caveats:
+      - Uses claim type. Place of service 21 is not used, because it adds doctors' claims for the same stays.
+      - Counts admissions whatever the claim status.
+
+  inpatient_admissions_per_1000:
+    name: Inpatient admissions per 1,000 members
+    meaning: Yearly rate of inpatient admissions for every 1,000 members.
+    unit: admissions per 1,000 members per year
+    numerator: inpatient_admissions
+    denominator: member_months
+    scale: 12000
+    breakdowns: [time, member]
+    caveats:
+      - A yearly rate, so it can be compared across periods of any length.
+      - Far higher than in real health plans, because the data is synthetic.
+
+  avg_days_to_adjudicate:
+    name: Average days to adjudicate
+    meaning: Average number of days from the start of service to the claim decision.
+    unit: days
+    source: mart.fact_medical_claim
+    expression: avg(adjudication_date - service_date_from) FILTER (WHERE claim_status <> 'Pended')
+    breakdowns: [time, member, medical_claim]
+    caveats:
+      - Pended claims are left out because they have no decision yet, although the data shows a date on them.
+      - Measured from the service date. The data does not say when the claim was received.
+
+  medical_member_cost:
+    name: Medical member cost
+    meaning: Deductible, copay and coinsurance on paid and adjusted medical claims.
+    unit: dollars
+    source: mart.fact_medical_claim
+    expression: coalesce(sum(member_oop) FILTER (WHERE claim_status IN ('Paid', 'Adjusted')), 0)
+    breakdowns: [time, member, medical_claim]
+    caveats:
+      - Denied claims are left out. The data shows a member cost on many of them, which is not believable.
+      - On about 12% of claims the member cost is higher than the allowed amount, so this total is somewhat too high.
+
+  denied_claims:
+    name: Denied claims
+    meaning: Number of medical claims that were denied.
+    unit: claims
+    source: mart.fact_medical_claim
+    expression: count(*) FILTER (WHERE claim_status = 'Denied')
+    breakdowns: [time, member, medical_claim, denial]
+    caveats:
+      - Medical claims only. Pharmacy claims have no status in this data.
+
+  claim_count:
+    name: Claim count
+    meaning: Number of medical claims, whatever their status.
+    unit: claims
+    source: mart.fact_medical_claim
+    expression: count(*)
+    breakdowns: [time, member, medical_claim]
+    caveats:
+      - Medical claims only, including denied claims and pended claims.
+
+  cost_per_claim:
+    name: Cost per claim
+    meaning: Medical paid divided by the number of settled medical claims.
+    unit: dollars per claim
+    source: mart.fact_medical_claim
+    expression: >-
+      sum(paid_amount) FILTER (WHERE claim_status <> 'Pended')
+      / nullif(count(*) FILTER (WHERE claim_status <> 'Pended'), 0)
+    breakdowns: [time, member, medical_claim]
+    caveats:
+      - Medical claims only. Pended claims are left out because they are not settled.
+      - Denied claims are included and cost the plan $0.
+
+  claims_per_member:
+    name: Claims per member
+    meaning: Medical claims per enrolled member per year.
+    unit: claims per member per year
+    numerator: claim_count
+    denominator: member_months
+    scale: 12
+    breakdowns: [time, member]
+    caveats:
+      - Medical claims only, whatever their status. Members with no claims are included.
+      - A yearly rate, so it can be compared across periods of any length.

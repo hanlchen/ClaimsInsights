@@ -1,0 +1,40 @@
+# Practice questions for custom calculations, with separately written correct answers.
+# Used to compare versions of the prompts. None of these is a test question. Costs money to run (about 8 cents).
+# sql returns the value, or one row per group with the value last. top: only the highest group has to be there.
+- {q: "How much did members pay in medical copays in 2021?", sql: "select sum(member_copay) from M where service_year=2021 and claim_status in ('Paid','Adjusted')"}
+- {q: "What was the average deductible per claim in 2022?", sql: "select avg(member_deductible) from M where service_year=2022 and claim_status in ('Paid','Adjusted')"}
+- {q: "Average age of members with inpatient stays in 2023?", sql: "select avg(age) from mart.dim_member where member_id in (select member_id from M where service_year=2023 and claim_type='Institutional-IP')"}
+- {q: "Average risk score of members with an ER visit in 2021?", sql: "select avg(hcc_risk_score) from mart.dim_member where member_id in (select member_id from M where service_year=2021 and er_flag=1)"}
+- {q: "What percent of claims were preventive in 2022?", sql: "select 100*avg(preventive_flag) from M where service_year=2022"}
+- {q: "How many readmissions within 30 days were there in 2023?", sql: "select sum(readmission_flag_30d) from M where service_year=2023"}
+- {q: "Average billed amount per claim by state in 2021?", sql: "select state, avg(billed_amount) from M join mart.dim_member using(member_id) where service_year=2021 and claim_status<>'Pended' group by 1"}
+- {q: "How many members do we have in Texas in 2022?", sql: "select count(*) from mart.dim_member where state='TX'"}
+- {q: "Which day of the week had the most claims in 2022?", sql: "select dayname(service_date_from), count(*) from M where service_year=2022 group by 1", top: true}
+- {q: "How many prescriptions were refilled too early in 2023?", sql: "select sum(early_refill_flag) from P where fill_year=2023"}
+- {q: "What did members pay in copays at the pharmacy in 2022?", sql: "select sum(copay_amount) from P where fill_year=2022"}
+- {q: "Total dispensing fees in 2021?", sql: "select sum(dispensing_fee) from P where fill_year=2021"}
+- {q: "Average length of stay by payer type in 2022?", sql: "select payer_type, avg(length_of_stay) from M join mart.dim_member using(member_id) where service_year=2022 and claim_type='Institutional-IP' group by 1"}
+- {q: "How many members have both Medicare and Medicaid?|2022", sql: "select count(*) from mart.dim_member where dual_eligible_flag=1"}
+- {q: "What percent of claims needed prior authorization in 2023?", sql: "select 100*avg(auth_required_flag) from M where service_year=2023"}
+- {q: "How much was paid by other insurance in 2021?", sql: "select sum(cob_amount) from M where service_year=2021 and claim_status<>'Pended'"}
+- {q: "Average number of days from fill to the end of the supply in 2023?", sql: "select avg(supply_end_date-fill_date) from P where fill_year=2023"}
+- {q: "How many units of service were billed in 2022?", sql: "select sum(service_units) from M where service_year=2022"}
+- {q: "What is the average ingredient cost of specialty drugs in 2022?", sql: "select avg(ingredient_cost) from P where fill_year=2022 and specialty_rx_flag=1"}
+- {q: "How many members are in a care management program?|2023", sql: "select count(*) from mart.dim_member where care_management_flag=1"}
+# New on 2026-12-23, written after the column guide. Not used while fixing anything before that.
+- {new: true, q: "What was the average units of service per claim by claim type in 2023?", sql: "select claim_type, avg(service_units) from M where service_year=2023 group by 1"}
+- {new: true, q: "What percent of prescriptions were filled by mail order in 2021?", sql: "select 100*avg((pharmacy_type='Mail Order')::int) from P where fill_year=2021"}
+- {new: true, q: "Average number of chronic conditions of members with a readmission in 2022?", sql: "select avg(n_chronic_conditions) from mart.dim_member where member_id in (select member_id from M where service_year=2022 and readmission_flag_30d=1)"}
+- {new: true, q: "How many different members had a surgery claim in 2021?", sql: "select count(distinct member_id) from M where service_year=2021 and cpt_category='Surgery'"}
+- {new: true, q: "What is the average days supply by pharmacy type in 2023?", sql: "select pharmacy_type, avg(days_supply) from P where fill_year=2023 group by 1"}
+- {new: true, q: "What percent of inpatient claims were elective in 2021?", sql: "select 100*avg(elective_flag) from M where service_year=2021 and claim_type='Institutional-IP'"}
+- {new: true, q: "How many different providers treated members in 2022?", sql: "select count(distinct rendering_npi) from M where service_year=2022"}
+- {new: true, q: "Average age of members who filled a specialty drug in 2022?", sql: "select avg(age) from mart.dim_member where member_id in (select member_id from P where fill_year=2022 and specialty_rx_flag=1)"}
+- {new: true, q: "What was the longest inpatient stay in 2023, in days?", sql: "select max(length_of_stay) from M where service_year=2023 and claim_type='Institutional-IP'"}
+- {new: true, q: "Total gross amount due by formulary tier in 2021?", sql: "select formulary_tier, sum(gross_amount_due) from P where fill_year=2021 group by 1"}
+# New on 2026-12-24: which one is it?
+- {set: which, top: true, q: "Which claim had the highest billed amount in 2021, and what is its claim id?", sql: "select claim_id, billed_amount from M where service_year=2021 and claim_status<>'Pended' order by 2 desc limit 1"}
+- {set: which, top: true, q: "Give me the id of the most expensive pharmacy claim in 2022.", sql: "select rx_claim_id, plan_paid from P where fill_year=2022 order by 2 desc limit 1"}
+- {set: which, top: true, q: "Which member had the most ER claims in 2023?", sql: "select member_id, count(*) from M where service_year=2023 and er_flag=1 group by 1 order by 2 desc, 1 limit 1"}
+- {set: which, top: true, q: "Which drug was filled most often in 2021?", sql: "select drug_name_generic, count(*) from P where fill_year=2021 group by 1 order by 2 desc limit 1"}
+- {set: which, q: "List the 3 inpatient claims with the highest paid amount in 2022, with their claim ids.", sql: "select claim_id, paid_amount from M where service_year=2022 and claim_type='Institutional-IP' and claim_status<>'Pended' order by 2 desc limit 3"}

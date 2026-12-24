@@ -1,0 +1,426 @@
+
+## Keys: adherence member+class duplicates
+    | 0
+
+## Orphans: medical, pharmacy, adherence members
+    | 0 | 0 | 0
+
+## NPI match: rendering, billing, billing<>rendering
+    | 12845 | 12845 | 0 | 12845
+
+## NPI match: prescriber, pharmacy in providers
+    | 0 | 0
+
+## Whitespace-padded values (claim_status, payer_type, specialty)
+    | 0 | 0
+
+## Distinct plan_id per member, medical (min, avg, max)
+    | 3 | 25.6420 | 50
+
+## Zip first digit by state
+    ['state', 'first_digits', 'count_star()']
+    | CA | 9 | 102
+    | FL | 9 | 59
+    | GA | 9 | 38
+    | IL | 9 | 43
+    | MI | 9 | 32
+    | NC | 9 | 27
+    | NY | 9 | 43
+    | OH | 9 | 21
+    | PA | 9 | 47
+    | TX | 9 | 88
+
+## Zip: CA members with a real CA zip prefix (90-96)
+    | 8 | 102
+
+## Enrollment: start range, end range, start after 2021-01-01
+    | 2020-01-03 | 2021-01-01 | 2023-12-31 | 2023-12-31 | 0
+
+## Service outside enrollment: medical, pharmacy
+    | 0 | 0
+
+## Members with no medical / no pharmacy claim
+    | 0 | 0
+
+## age vs blank age_band
+    ['age', 'count_star()']
+    | 0 | 2
+
+## n_chronic_conditions = sum of ccw flags?
+    ['equal', 'flags_higher', 'flags_lower', 'three_plus_by_flags', 'three_plus_by_column']
+    | 101 | 262 | 137 | 211 | 124
+
+## Male with endometrial cancer / female with prostate condition
+    | 3 | 32
+
+## payer x plan
+    ['payer_type', 'plan_type', 'count_star()']
+    | commercial | EPO | 42
+    | commercial | HDHP/HSA | 49
+    | commercial | HMO | 76
+    | commercial | PPO | 54
+    | medicaid | FFS | 37
+    | medicaid | MCO | 32
+    | medicaid | PCCM | 41
+    | medicare_advantage | HMO | 35
+    | medicare_advantage | PFFS | 32
+    | medicare_advantage | PPO | 45
+    | medicare_advantage | SNP | 31
+    | self_insured | EPO | 11
+    | self_insured | HDHP/HSA | 4
+    | self_insured | PPO | 11
+
+## payer age range and members
+    ['payer_type', 'min(CAST(age AS INTEGER))', 'max(CAST(age AS INTEGER))', 'count_star()', 'under65']
+    | self_insured | 3 | 86 | 26 | 24
+    | commercial | 0 | 93 | 221 | 188
+    | medicare_advantage | 0 | 95 | 143 | 115
+    | medicaid | 1 | 95 | 110 | 91
+
+## Dates: to<from, adjudication<from, adjudication<to, to in 2024
+    | 0 | 0 | 36 | 13
+
+## Adjudication days min/avg/max; LOS = to-from?
+    | 7 | 25.5243 | 44 | 0
+
+## Status x money
+    ['claim_status', 'count_star()', 'sum(billed_amount)', 'sum(allowed_amount)', 'sum(paid_amount)', 'sum(member_oop)', 'paid_pos', 'has_code']
+    | Adjusted | 542 | 996176.01 | 581602.09 | 525744.59 | 57169.09 | 430 | 0
+    | Denied | 1286 | 1954872.60 | 1111232.54 | 0.00 | 139317.15 | 0 | 1286
+    | Paid | 10511 | 17517726.85 | 10027405.66 | 8850958.52 | 1206881.82 | 8283 | 0
+    | Pended | 506 | 785433.35 | 454983.16 | 406712.66 | 50582.27 | 404 | 0
+
+## Year x status
+    ['yr', 'claim_status', 'count_star()', 'sum(paid_amount)']
+    | 2021 | Adjusted | 208 | 159023.25
+    | 2021 | Denied | 435 | 0.00
+    | 2021 | Paid | 3473 | 3067899.52
+    | 2021 | Pended | 164 | 125440.48
+    | 2022 | Adjusted | 155 | 170846.39
+    | 2022 | Denied | 416 | 0.00
+    | 2022 | Paid | 3517 | 2982356.77
+    | 2022 | Pended | 175 | 149221.84
+    | 2023 | Adjusted | 179 | 195874.95
+    | 2023 | Denied | 435 | 0.00
+    | 2023 | Paid | 3521 | 2800702.23
+    | 2023 | Pended | 167 | 132050.34
+
+## Money rules: paid>allowed, allowed>billed, oop>allowed, oop<>ded+copay+coins
+    | 0 | 0 | 1569 | 0
+
+## paid+oop<>allowed by status; with COB
+    ['claim_status', 'count_star() FILTER (WHERE (abs(', 'count_star() FILTER (WHERE (abs(', 'paid_is_floor', 'paid_is_floor_cob', 'count_star()']
+    | Paid | 1370 | 1290 | 10419 | 10511 | 10511
+    | Pended | 68 | 66 | 504 | 506 | 506
+    | Adjusted | 71 | 68 | 539 | 542 | 542
+    | Denied | 1165 | 1165 | 277 | 277 | 1286
+
+## oop>allowed by status, excess dollars
+    ['claim_status', 'count_star()', 'sum((member_oop - allowed_amount']
+    | Paid | 1278 | 44032.73
+    | Adjusted | 68 | 2249.99
+    | Denied | 157 | 5715.21
+    | Pended | 66 | 2328.34
+
+## Claim type x POS
+    ['claim_type', 'place_of_service', 'pos_description', 'count_star()', 'er', 'los']
+    | Institutional-IP | 21 | Inpatient Hospital | 1931 | 0 | 4.9767
+    | Institutional-OP | 22 | Outpatient Hospital | 3873 | 0 | 0.0000
+    | Professional | 11 | Office | 2775 | 0 | 0.0000
+    | Professional | 22 | Outpatient Hospital | 1272 | 0 | 0.0000
+    | Professional | 21 | Inpatient Hospital | 604 | 0 | 0.0000
+    | Professional | 23 | Emergency Room | 543 | 543 | 0.0000
+    | Professional | 20 | Urgent Care | 366 | 0 | 0.0000
+    | Professional | 49 | Independent Clinic | 354 | 0 | 0.0000
+    | Professional | 12 | Home | 311 | 0 | 0.0000
+    | Professional | 81 | Independent Laboratory | 265 | 0 | 0.0000
+    | Professional | 50 | Federally Qualified Health Center | 213 | 0 | 0.0000
+    | Professional | 31 | Skilled Nursing Facility | 213 | 0 | 0.0000
+    | Professional | 65 | End-Stage Renal Disease | 125 | 0 | 0.0000
+
+## claim_type vs DRG and LOS
+    ['claim_type', 'drg', 'los_pos', 'count_star()']
+    | Professional | 0 | 0 | 7041
+    | Institutional-IP | 1931 | 1931 | 1931
+    | Institutional-OP | 0 | 0 | 3873
+
+## er_flag vs POS 23
+    ['er_flag', 'pos23', 'count_star()']
+    | 1 | True | 543
+    | 0 | False | 12302
+
+## ER claims by claim_status
+    ['claim_status', 'count_star()']
+    | Adjusted | 23
+    | Denied | 57
+    | Pended | 22
+    | Paid | 441
+
+## ER and IP: claims, distinct member+date
+    ["'ER'", 'count_star()', 'count(DISTINCT "row"(member_id, ']
+    | ER | 543 | 540
+    | IP | 1931 | 1930
+
+## IP stays overlapping another IP stay of same member
+    | 63
+
+## readmission flag by claim type
+    ['claim_type', 'count_star() FILTER (WHERE (read']
+    | Institutional-IP | 212
+    | Professional | 0
+    | Institutional-OP | 0
+
+## auth flag x auth_number present; denial rate by auth
+    ['auth_required_flag', 'count(auth_number)', 'count_star()', "avg(CAST((claim_status = 'Denied"]
+    | 0 | 0 | 10960 | 0.1057
+    | 1 | 0 | 1885 | 0.0956
+
+## Provider vs claim: network differs, specialty differs
+    | 0 | 0
+
+## Provider state = member state
+    | 0.1137
+
+## specialty x taxonomy x type
+    ['specialty', 'providers', 'tax', 'string_agg(DISTINCT nucc_taxonom', 'string_agg(DISTINCT provider_typ']
+    | ASC | 12 | 1 | 207P00000X | Hospital/Facility
+    | Cardiology | 2 | 1 | 207RC0000X | Specialist
+    | Clinical Laboratory | 3 | 1 | 291U00000X | Ancillary
+    | Critical Access Hospital | 14 | 1 | 207P00000X | Hospital/Facility
+    | DME Supplier | 10 | 1 | 207P00000X | Ancillary
+    | Diagnostic Radiology | 1 | 1 | 207P00000X | Ancillary
+    | Endocrinology | 6 | 1 | 207P00000X | Specialist
+    | Family Medicine | 7 | 1 | 207Q00000X | PCP
+    | Gastroenterology | 2 | 1 | 207P00000X | Specialist
+    | General Acute Care Hospital | 7 | 1 | 282N00000X | Hospital/Facility
+    | Geriatrics | 6 | 1 | 207P00000X | PCP
+    | Home Health | 4 | 1 | 207P00000X | Ancillary
+    | Internal Medicine | 8 | 1 | 207R00000X | PCP
+    | Nephrology | 6 | 1 | 207P00000X | Specialist
+    | Neurology | 3 | 1 | 207P00000X | Specialist
+    | OB/GYN | 4 | 1 | 207P00000X | PCP
+    | Oncology | 5 | 1 | 207P00000X | Specialist
+    | Orthopedic Surgery | 8 | 1 | 207X00000X | Specialist
+    | Outpatient Clinic | 6 | 1 | 207P00000X | Hospital/Facility
+    | Pediatrics | 6 | 1 | 207P00000X | PCP
+    | Physical Therapy | 4 | 1 | 225100000X | Ancillary
+    | Psychiatry | 2 | 1 | 207P00000X | Specialist
+    | Pulmonology | 6 | 1 | 207P00000X | Specialist
+    | SNF | 11 | 1 | 207P00000X | Hospital/Facility
+    | Urology | 7 | 1 | 207P00000X | Specialist
+
+## Specialty: decided claims, denied, rate, providers
+    ['provider_specialty', 'n', 'd', 'rate', 'count(DISTINCT rendering_npi)']
+    | Physical Therapy | 379 | 50 | 13.2000 | 4
+    | Cardiology | 151 | 20 | 13.2000 | 2
+    | Oncology | 384 | 47 | 12.2000 | 5
+    | Orthopedic Surgery | 663 | 79 | 11.9000 | 8
+    | Gastroenterology | 193 | 23 | 11.9000 | 2
+    | Psychiatry | 180 | 21 | 11.7000 | 2
+    | Critical Access Hospital | 1172 | 137 | 11.7000 | 14
+    | Endocrinology | 482 | 55 | 11.4000 | 6
+    | Pediatrics | 478 | 53 | 11.1000 | 6
+    | Internal Medicine | 617 | 68 | 11.0000 | 8
+    | SNF | 933 | 103 | 11.0000 | 11
+    | Urology | 597 | 64 | 10.7000 | 7
+    | Clinical Laboratory | 243 | 25 | 10.3000 | 3
+    | Family Medicine | 572 | 57 | 10.0000 | 7
+    | ASC | 929 | 93 | 10.0000 | 12
+    | DME Supplier | 809 | 80 | 9.9000 | 10
+    | Geriatrics | 492 | 48 | 9.8000 | 6
+    | Nephrology | 470 | 46 | 9.8000 | 6
+    | Pulmonology | 523 | 47 | 9.0000 | 6
+    | General Acute Care Hospital | 591 | 53 | 9.0000 | 7
+    | OB/GYN | 348 | 30 | 8.6000 | 4
+    | Home Health | 345 | 29 | 8.4000 | 4
+    | Outpatient Clinic | 455 | 36 | 7.9000 | 6
+    | Neurology | 265 | 18 | 6.8000 | 3
+    | Diagnostic Radiology | 68 | 4 | 5.9000 | 1
+
+## Payer x network: decided claims, denied, rate, members
+    ['payer_type', 'network_status', 'n', 'd', 'round(((100.0 * d) / n), 1)', 'count(DISTINCT member_id)']
+    | commercial | In-Network | 4666 | 504 | 10.8000 | 221
+    | commercial | Out-of-Network | 888 | 97 | 10.9000 | 199
+    | medicaid | In-Network | 2328 | 248 | 10.7000 | 110
+    | medicaid | Out-of-Network | 434 | 46 | 10.6000 | 103
+    | medicare_advantage | In-Network | 2956 | 286 | 9.7000 | 143
+    | medicare_advantage | Out-of-Network | 560 | 38 | 6.8000 | 132
+    | self_insured | In-Network | 420 | 57 | 13.6000 | 26
+    | self_insured | Out-of-Network | 87 | 10 | 11.5000 | 25
+
+## ICD/CPT: chi2 / df for independence (about 1 = unrelated)
+    | 0.9823
+
+## ICD Z23 with surgical CPT
+    ['cpt_code', 'cpt_category', 'count_star()']
+    | 99233 | E&M | 24
+    | 27447 | Surgery | 23
+    | 47562 | Surgery | 22
+    | 99203 | E&M | 22
+    | 23472 | Surgery | 20
+
+## Fraud rate by payer (random?)
+    ['payer_type', 'avg(CAST(fraud_label AS INTEGER)']
+    | self_insured | 0.0421
+    | commercial | 0.0549
+    | medicare_advantage | 0.0514
+    | medicaid | 0.0415
+
+## Fraud pattern x CPT category
+    ['fraud_pattern_type', 'cpt_category', 'count_star()']
+    | Duplicate | E&M | 32
+    | Duplicate | Medicine | 20
+    | Duplicate | Pathology/Lab | 22
+    | Duplicate | Radiology | 16
+    | Duplicate | Surgery | 36
+    | Identity_Theft | E&M | 15
+    | Identity_Theft | Medicine | 12
+    | Identity_Theft | Pathology/Lab | 8
+    | Identity_Theft | Radiology | 9
+    | Identity_Theft | Surgery | 12
+    | Phantom | E&M | 41
+    | Phantom | Medicine | 23
+    | Phantom | Pathology/Lab | 15
+    | Phantom | Radiology | 26
+    | Phantom | Surgery | 33
+    | Unbundling | E&M | 41
+    | Unbundling | Medicine | 35
+    | Unbundling | Pathology/Lab | 10
+    | Unbundling | Radiology | 20
+    | Unbundling | Surgery | 28
+    | Upcoding | E&M | 57
+    | Upcoding | Medicine | 28
+    | Upcoding | Pathology/Lab | 27
+    | Upcoding | Radiology | 34
+    | Upcoding | Surgery | 47
+
+## Fraud: average billed
+    ['fraud_label', 'avg(billed_amount)', 'median(billed_amount)', "avg(CAST((claim_status = 'Denied"]
+    | 0 | 1652.6620 | 429.24 | 0.1013
+    | 1 | 1692.4845 | 435.89 | 0.0773
+
+## high_cost_flag threshold on billed / allowed / paid
+    ['high_cost_flag', 'min(billed_amount)', 'max(billed_amount)', 'min(allowed_amount)', 'max(allowed_amount)', 'min(paid_amount)', 'max(paid_amount)']
+    | 0 | 21.60 | 7688.20 | 7.61 | 6147.36 | 0.00 | 5988.45
+    | 1 | 10299.58 | 29580.55 | 3960.63 | 24692.53 | 0.00 | 24677.53
+
+## Exact-duplicate medical claims ignoring id
+    | 0
+
+## dx2 null, billed>0
+    | 0 | 0
+
+## RX: gross = ingredient+fee; plan_paid = gross-copay; plan_paid = gross-copay-dir (floor 0)
+    | 18310 | 1380 | 18310 | 18310
+
+## RX: copay>gross, plan_paid=0, DIR total, plan_paid total, gross, copay
+    | 1495 | 1539 | 597432.21 | 11708120.18 | 12741772.55 | 551244.00
+
+## RX: end_date - fill_date - days_supply
+    | 0 | 18310
+
+## RX: paid before fill; paid in 2024
+    | 0 | 29
+
+## RX: by year
+    ['yr', 'count_star()', 'sum(plan_paid)', 'sum((plan_paid + dir_fee_amount)', 'count(DISTINCT member_id)']
+    | 2021 | 6170 | 3959382.01 | 4160739.66 | 500
+    | 2022 | 6139 | 3830206.16 | 4025967.89 | 497
+    | 2023 | 6001 | 3918532.01 | 4118844.84 | 500
+
+## RX: specialty share
+    ['specialty_rx_flag', 'count_star()', 'sum(plan_paid)']
+    | 0 | 16443 | 3005366.75
+    | 1 | 1867 | 8702753.43
+
+## NDC, revenue, length and leading zeros
+    | 15139 | 0 | 5804
+
+## PDC = total_days/1095 or /1096; PDC=MPR; days match fills
+    | 8062 | 10627 | 10627 | 10627
+
+## Adherence rows vs pharmacy member+class; day total mismatch
+    | 10627 | 0 | 0
+
+## Cost by year (medical paid by claim type)
+    ['yr', 'claim_type', 'count_star()', 'sum(paid_amount)', 'avg(paid_amount)']
+    | 2021 | Institutional-IP | 647 | 511700.18 | 790.8813
+    | 2022 | Institutional-IP | 661 | 502697.92 | 760.5112
+    | 2023 | Institutional-IP | 623 | 416051.68 | 667.8197
+    | 2021 | Institutional-OP | 1302 | 956374.65 | 734.5427
+    | 2022 | Institutional-OP | 1254 | 897144.26 | 715.4260
+    | 2023 | Institutional-OP | 1317 | 881830.14 | 669.5749
+    | 2021 | Professional | 2331 | 1884288.42 | 808.3605
+    | 2022 | Professional | 2348 | 1902582.82 | 810.2993
+    | 2023 | Professional | 2362 | 1830745.70 | 775.0829
+
+## Denied by year
+    ['yr', 'd', 'n', 'round(((100.0 * d) / n), 2)']
+    | 2021 | 435 | 4116 | 10.5700
+    | 2022 | 416 | 4088 | 10.1800
+    | 2023 | 435 | 4135 | 10.5200
+
+## Top denial codes: count, billed
+    ['denial_code_carc', 'count_star()', 'sum(billed_amount)']
+    | CO-15 | 241 | 365215.03
+    | CO-4 | 206 | 255637.52
+    | CO-11 | 147 | 246401.04
+    | CO-18 | 138 | 231716.45
+    | PR-1 | 120 | 194493.45
+    | CO-27 | 115 | 157970.09
+    | CO-97 | 99 | 195582.65
+    | CO-50 | 87 | 135119.91
+    | CO-29 | 82 | 96437.18
+    | CO-119 | 51 | 76299.28
+
+## Members by payer x year in claims
+    ['payer_type', 'yr', 'count(DISTINCT member_id)']
+    | commercial | 2021 | 217
+    | commercial | 2022 | 217
+    | commercial | 2023 | 221
+    | medicaid | 2021 | 109
+    | medicaid | 2022 | 110
+    | medicaid | 2023 | 107
+    | medicare_advantage | 2021 | 141
+    | medicare_advantage | 2022 | 141
+    | medicare_advantage | 2023 | 141
+    | self_insured | 2021 | 26
+    | self_insured | 2022 | 25
+    | self_insured | 2023 | 25
+
+## Denial rate by specialty: chi2, df (chi2 near df = differences look like chance)
+    ['chi2', 'df']
+    | 26.0000 | 24
+
+## Denial rate by payer x network: chi2, df (chi2 near df = differences look like chance)
+    ['chi2', 'df']
+    | 15.4000 | 7
+
+## Denial rate by payer: chi2, df (chi2 near df = differences look like chance)
+    ['chi2', 'df']
+    | 10.8000 | 3
+
+## Denial rate by network: chi2, df (chi2 near df = differences look like chance)
+    ['chi2', 'df']
+    | 1.3000 | 1
+
+## Denial rate by year: chi2, df (chi2 near df = differences look like chance)
+    ['chi2', 'df']
+    | 0.4000 | 2
+
+## Total cost share, members with 3+ conditions: by column, by flags
+    | 27.1000 | 49.9000 | 21491535.95
+
+## Total cost including / excluding Pended paid
+    | 9783415.77 | 9376703.11
+
+## CO-15 (authorization) denials by auth_required_flag
+    ['auth_required_flag', 'count_star()']
+    | 0 | 209
+    | 1 | 32
+
+## CO-18 (duplicate) denials with a same member+date+CPT twin
+    | 0
+
+## Column always constant or empty (medical)
+    | 0 | 0 | 0 | 0 | 0 | 0 | 0

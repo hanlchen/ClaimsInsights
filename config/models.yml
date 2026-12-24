@@ -1,0 +1,21 @@
+# Which model each agent uses, what it costs, and the spending limits.
+
+region: us-east-2
+profile: claims-admin   # your AWS sign-in on the Mac. The environment variable AWS_PROFILE overrides it.
+
+agents:
+  planner:  {model: qwen.qwen3-235b-a22b-2507-v1:0, max_tokens: 1500}
+  analyst:  {model: qwen.qwen3-235b-a22b-2507-v1:0, max_tokens: 3000}
+  checker:  {model: qwen.qwen3-235b-a22b-2507-v1:0, max_tokens: 1000}
+  writer:   {model: qwen.qwen3-235b-a22b-2507-v1:0, max_tokens: 1500}
+
+# Dollars per million tokens, from the AWS price list for us-east-2 (2026-12-23).
+prices:
+  qwen.qwen3-235b-a22b-2507-v1:0: {input: 0.22, output: 0.88}
+
+limits:
+  calls_per_question: 10
+  dollars_per_question: 0.25
+  project_cap: 10.00
+  # Work stops here until Han says yes. Change to 8.00 after his yes at $5, then to 10.00 after his yes at $8.
+  approved_up_to: 5.00

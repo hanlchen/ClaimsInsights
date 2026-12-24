@@ -1,0 +1,11 @@
+denial_code,denial_reason
+CO-4,Procedure code does not fit the modifier used
+CO-11,Diagnosis does not fit the procedure
+CO-15,"Authorization number missing, invalid, or not for this service or provider"
+CO-18,Exact duplicate of another claim or service
+CO-27,Service after coverage ended
+CO-29,Filed after the deadline
+CO-50,Payer does not consider the service medically necessary
+CO-97,Already included in the payment for another service
+CO-119,Benefit maximum reached
+PR-1,Deductible amount (member responsibility)
