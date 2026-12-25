@@ -13,22 +13,36 @@ def table(columns: list[str], rows: list[list[str]]) -> str:
     return "\n".join([lines[0], "  ".join("-" * w for w in widths), *lines[1:]])
 
 
+def how(step: dict) -> str:
+    lines = [f"Route: {step['route']}"] + step["definitions"]
+    lines += [f"Claims used: {step['claims_used']:,}"] if step["claims_used"] else []
+    lines += [f"Checks: {'; '.join(f'{k}: {v}' for k, v in step['checks'].items())}"] if step["checks"] else []
+    return "\n".join(lines + [f"SQL: {step['sql']}"])
+
+
 def render(a: Answer) -> str:
-    out = (["CUSTOM CALCULATION (no approved definition)"] if a.route == "custom calculation" else []) + [a.text]
-    if a.rows:
-        out.append(table(a.columns, a.rows))
+    many = len(a.steps) > 1
+    custom = [i for i, x in enumerate(a.steps, 1) if x["route"] == "custom calculation"]
+    out = []
+    if custom:
+        where = f" in step {' and '.join(map(str, custom))}" if many else ""
+        out.append(f"CUSTOM CALCULATION{where} (no approved definition)")
+    out += [a.text] + a.unanswered
     if a.points:
         out.append("\n".join(f"- {p}" for p in a.points))
-    if a.assumptions:
-        out.append("Assumptions made\n" + "\n".join(f"- {x}" for x in a.assumptions))
+    for i, x in enumerate(a.steps, 1):
+        title = f"Step {i}: {x['reason']}{' (' + x['about'] + ')' if x['about'] else ''}\n" if many else ""
+        out.append(title + table(x["columns"], x["rows"]))
+    if found := [f"- {f'Step {i}: ' if many else ''}{t}" for i, x in enumerate(a.steps, 1) for t in x["assumptions"]]:
+        out.append("Assumptions made\n" + "\n".join(found))
     if a.caveats:
         out.append("Keep in mind\n" + "\n".join(f"- {c}" for c in a.caveats))
     if a.next_question:
         out.append(f"You could ask next: {a.next_question}")
-    if a.sql:
-        details = [f"Route: {a.route}"] + a.definitions + ([f"Claims used: {a.claims_used:,}"] if a.claims_used else [])
-        details += [f"Checks: {'; '.join(f'{k}: {v}' for k, v in a.checks.items())}"] if a.checks else []
-        out.append("How this was worked out\n" + "\n".join(details + [f"SQL: {a.sql}"]))
+    if a.steps:
+        out.append("How this was worked out\n" + "\n\n".join((f"Step {i}\n" if many else "") + how(x) for i, x in enumerate(a.steps, 1)))
+    elif a.sql:
+        out.append(f"Last query tried\nSQL: {a.sql}")
     out.append(f"({a.calls} model calls, ${a.dollars:.4f}, {a.seconds} s. Synthetic data.)")
     return "\n\n".join(out)
 

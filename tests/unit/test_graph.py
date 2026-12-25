@@ -13,7 +13,7 @@ from claims.build_sql import metric_sql
 from claims.cli import render
 from claims.metrics import ROOT
 from claims.safety.sql_guard import without_order
-from claims.plan import PERIOD_QUESTION, Filter, Plan
+from claims.plan import PERIOD_QUESTION, Filter, Part, Plan
 from claims.safety.database import DATABASE, Database
 
 pytestmark = pytest.mark.skipif(not DATABASE.exists(), reason="run claims-build first")
@@ -27,6 +27,9 @@ class Script:
     def ask(self, agent, system, message, reply_type, usage):
         self.sent.append((agent, system, message))
         usage.calls += 1
+        if agent == "planner" and "STEPS DONE" in message and not (self.replies and isinstance(self.replies[0], (Plan, Exception))):
+            last = int(re.findall(r"^Step (\d+):", message, re.M)[-1])
+            return finish((f"part {last}", 0 if "It has no result" in message else last))
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
@@ -39,9 +42,21 @@ class Script:
 
 
 def plan(metrics=("denial_rate",), years=(2021, 2022), group_by=("year",), filters=(), status="metric", message="",
-         request="", reason="", detail=""):
-    return Plan(status=status, message=message, metrics=list(metrics), custom_request=request, years=list(years),
-                group_by=list(group_by), filters=list(filters), decline_reason=reason, decline_detail=detail)
+         request="", reason="", detail="", rank="", top=0, parts=(), why="for the question"):
+    action = {"metric": "run_step", "custom": "custom_sql", "clarify": "ask_user"}.get(status, status)
+    return Plan(thinking="", action=action, reason=why, message=message, metrics=list(metrics), custom_request=request, years=list(years),
+                group_by=list(group_by), filters=list(filters), rank=rank, top=top, decline_reason=reason, decline_detail=detail,
+                parts=list(parts))
+
+
+def scope(p):
+    return F.Scope(p.years, p.filters)
+
+
+def finish(*parts):
+    """(part, step) or (part, 0, decline_reason, decline_detail)"""
+    return plan(status="finish", metrics=(), years=(), group_by=(),
+                parts=[Part(part=p[0], step=p[1], decline_reason=(p + ("", ""))[2], decline_detail=(p + ("", ""))[3]) for p in parts])
 
 
 def custom(sql, name="average units", unit="number", kind="average"):
@@ -79,17 +94,17 @@ def run(tmp_path):
 
 def test_a_approved_metric_uses_code_not_the_sql_models(run):
     a = run(TX, WRITE)
-    assert a.status == "answered" and a.route == "approved metric" and a.script.agents == ["planner", "writer"]
+    assert a.status == "answered" and a.route == "approved metric" and a.script.agents == ["planner", "planner", "writer"]
     assert "[F" not in a.text and "percentage points" in a.text and a.columns == ["Year", "Denial rate"]
     assert any("chance" in c for c in a.caveats)
     assert a.checks["rates are 0 to 100%"] == "ok" and a.checks["joins repeat no claims"] == "ok"
     saved = json.loads(a.log.read_text())
-    assert [t["step"] for t in saved["trace"]] == ["planner", "calculate", "writer", "number_check"]
+    assert [t["step"] for t in saved["trace"]] == ["planner", "calculate", "planner", "writer", "number_check"]
 
 
 def test_b_part_of_a_rate(run):
     a = run(plan(metrics=["denial_rate_bottom"], filters=[TEXAS]), WRITE.model_copy(update={"answer": "[F1] in 2021 and [F2] in 2022."}))
-    assert a.status == "answered" and a.route == "part of an approved rate" and a.script.agents == ["planner", "writer"]
+    assert a.status == "answered" and a.route == "part of an approved rate" and a.script.agents == ["planner", "planner", "writer"]
     db = Database()
     want = db.run("SELECT count(*) FROM mart.fact_medical_claim f JOIN mart.dim_member m USING (member_id) "
                   "WHERE m.state = 'TX' AND claim_status <> 'Pended' AND service_year IN (2021, 2022) GROUP BY service_year ORDER BY service_year").rows
@@ -110,7 +125,7 @@ def test_a_part_that_is_an_approved_metric_is_listed_once():
 
 def test_c_custom_calculation_is_labelled_and_shows_its_sql_and_assumptions(run):
     a = run(UNITS, GOOD, OK, SAY)
-    assert a.status == "answered" and a.route == "custom calculation" and a.script.agents == ["planner", "analyst", "checker", "writer"]
+    assert a.status == "answered" and a.route == "custom calculation" and a.script.agents == ["planner", "analyst", "checker", "planner", "writer"]
     text = render(a)
     assert text.startswith("CUSTOM CALCULATION") and "SQL: SELECT avg" in text and "Assumptions made" in text
 
@@ -142,8 +157,6 @@ def test_d_real_reasons_are_accepted_and_named(run):
     ("What did Texas members pay, 2021?", "medical_member_cost", True),
     ("How many members are in Texas, 2021?", "member_months", False),
     ("Member months in Texas, 2021?", "member_months", True),
-    ("Allowed dollars in Texas, 2021?", "medical_paid", False),
-    ("Billed dollars on denied claims in Texas, 2021?", "denied_dollars", True),
 ])
 def test_a_near_metric_may_not_stand_in_for_what_was_asked(run, question, metric, fits):
     p = plan(metrics=[metric], years=[2021], group_by=[], filters=[TEXAS])
@@ -155,7 +168,7 @@ def test_missing_period_is_always_asked_and_the_reply_is_used(run):
     a = run(plan(years=()), question="Texas denial rate?")
     assert a.status == "clarify" and a.text == PERIOD_QUESTION and a.calls == 1
     b = run(TX, WRITE, question="2021 and 2022", earlier=Asked("Texas denial rate?", a.text, a.calls, a.dollars))
-    assert b.status == "answered" and b.calls == 3
+    assert b.status == "answered" and b.calls == 4
     assert "Texas denial rate?" in b.script.sent[0][2] and "2021 and 2022" in b.script.sent[0][2]
     assert run(UNITS.model_copy(update={"years": []})).text == PERIOD_QUESTION
 
@@ -175,6 +188,177 @@ def test_impossible_plan_gets_one_more_try(run, bad):
 def test_a_cutoff_is_answered_for_everyone_above_it_together(run):
     p = plan(group_by=["year", "n_chronic_conditions"], filters=[Filter(column="n_chronic_conditions", op="at_least", values=["5"])])
     assert run(p, LimitReached("stop")).trace[0]["plan"]["group_by"] == ["year"]
+
+
+# ---------- several steps ----------
+
+TOP = plan(metrics=["denial_rate"], years=[2021], group_by=["state"], rank="highest", top=1, why="find the state")
+A_STATE = Database().run("SELECT m.state FROM mart.fact_medical_claim f JOIN mart.dim_member m USING (member_id) WHERE service_year = 2021 GROUP BY 1 "
+                         "ORDER BY count(*) FILTER (WHERE claim_status = 'Denied') * 1.0 / count(*) FILTER (WHERE claim_status <> 'Pended') DESC LIMIT 1"
+                         ).rows[0][0] if DATABASE.exists() else ""
+IN_STATE = Filter(column="state", op="in", values=[A_STATE])
+CODES = plan(metrics=["denied_claims"], years=[2021], group_by=["denial_code"], filters=[IN_STATE], rank="highest", top=2, why="its reasons")
+BOTH = finish(("which state", 1), ("its top reasons", 2))
+ASK = "Which state had the highest denial rate in 2021, and what were its top 2 reasons?"
+
+
+def say(answer):
+    return WriterReply(answer=answer, points=[], next_question="")
+
+
+def test_a_later_step_uses_an_earlier_result(run):
+    a = run(TOP, CODES, BOTH, say(f"{A_STATE} was highest at [F1]."), question=ASK)
+    assert a.status == "answered" and [s["reason"] for s in a.steps] == ["find the state", "its reasons"]
+    assert a.script.agents == ["planner", "planner", "planner", "writer"]
+    assert A_STATE in a.script.sent[1][2]  # the planner saw the first result before choosing the second step
+    assert len(a.steps[0]["rows"]) == 1 and a.steps[0]["rows"][0][0] == A_STATE and len(a.steps[1]["rows"]) >= 2
+    want = Database().run("SELECT f.denial_code, count(*) FROM mart.fact_medical_claim f JOIN mart.dim_member m USING (member_id) WHERE service_year = 2021 "
+                          f"AND claim_status = 'Denied' AND state = '{A_STATE}' GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 2").rows
+    assert a.steps[1]["rows"][0] == [want[0][0], str(want[0][1])]
+    text = render(a)
+    assert "Step 1: find the state" in text and "Step 2: its reasons" in text and text.count("SQL:") == 2
+
+
+def test_finish_must_cover_every_part_with_a_step_that_has_a_result(run):
+    a = run(TOP, finish(), CODES, BOTH, say(f"{A_STATE} had [F1]."), question=ASK)
+    assert "list every part" in a.script.sent[2][2] and a.status == "answered"
+    a = run(TOP, finish(("which state", 1), ("reasons", 2)), CODES, BOTH, say(f"{A_STATE} had [F1]."), question=ASK)
+    assert "Step 2 has no result" in a.script.sent[2][2] and a.status == "answered"
+    # "There is no metric for it" is not a reason to leave a part out either.
+    a = run(TOP, finish(("which state", 1), ("reasons", 0, "columns_missing", "no metric for reasons")), CODES, BOTH, say(f"{A_STATE} had [F1]."), question=ASK)
+    assert "Run a step for it" in a.script.sent[2][2] and a.status == "answered"
+
+
+def test_a_part_that_cannot_be_answered_is_named_with_its_reason(run):
+    a = run(TOP, finish(("which state", 1), ("the weather there", 0, "columns_missing", "weather")), say(f"{A_STATE} had [F1]."), question=ASK)
+    assert a.status == "answered" and a.unanswered == ["I could not answer this part: the weather there. Reason: the data has no column for weather."]
+    assert a.unanswered[0] in render(a)
+    a = run(TOP, finish(("which state", 1), ("who commits fraud", 0, "data_rule", "fraud")), say(f"{A_STATE} had [F1]."), question=ASK)
+    assert "assigned at random" in a.unanswered[0]
+
+
+def test_a_failed_step_does_not_lose_the_others(run):
+    bad = custom("SELECT nope")
+    a = run(TOP, UNITS, bad, bad, bad, finish(("which state", 1), ("units", 0)), say(f"{A_STATE} had [F1]."), question=ASK)
+    assert a.status == "answered" and len(a.steps) == 1 and "could not get a checked result" in a.unanswered[0]
+    assert "It has no result" in a.script.sent[-2][2]
+
+
+def test_an_amount_the_user_named_must_be_used_before_finishing(run):
+    p = plan(metrics=["medical_paid"], years=[2021], group_by=[], filters=[TEXAS])
+    allowed = custom(f"SELECT sum(f.allowed_amount) AS value {FROM} AND f.claim_status <> 'Pended'", "allowed", "dollars", "total")
+    ask = UNITS.model_copy(update={"custom_request": "sum of allowed_amount"})
+    a = run(p, finish(("allowed", 1)), ask, allowed, OK, finish(("allowed", 2)), SAY, question="Allowed dollars in Texas, 2021?")
+    assert "'Allowed'" in a.script.sent[2][2] and a.status == "answered" and len(a.steps) == 1 and "allowed_amount" in a.sql
+
+
+def test_a_count_of_claims_does_not_answer_units_of_service(run):
+    p = plan(metrics=["claim_count"], years=[2021], group_by=[], filters=[TEXAS])
+    a = run(p, finish(("units", 1)), UNITS, GOOD, OK, finish(("units", 2)), SAY, question="How many units of service in Texas, 2021?")
+    assert "'units of service'" in a.script.sent[2][2] and a.status == "answered" and "service_units" in a.sql
+    assert run(p, finish(("units", 1)), finish(("units", 1)), question="How many units of service in Texas, 2021?").status == "unverified"
+
+
+def test_the_same_step_is_not_run_twice(run):
+    a = run(TOP, TOP, CODES, BOTH, say(f"{A_STATE} had [F1]."), question=ASK)
+    assert "already been run" in a.script.sent[2][2] and a.status == "answered" and len(a.steps) == 2
+
+
+def test_a_step_the_planner_rejects_is_never_the_answer(run):
+    no = decline(detail="", message="That is not what was asked.")
+    a = run(TOP, no, no, question=ASK)
+    assert a.status == "unverified" and not a.steps
+
+
+def test_money_does_not_answer_how_often(run):
+    p = plan(metrics=["pharmacy_paid"], years=[2021], group_by=["pharmacy_type"], rank="highest", top=1)
+    a = run(p, LimitReached("stop"), question="Which pharmacy type is used most often, 2021?")
+    assert "amount of money" in a.trace[0]["plan_problem"]
+    assert not run(p, LimitReached("stop"), question="Which pharmacy type is paid the most, and how many are there, 2021?").trace[0]["plan_problem"]
+
+
+def test_finding_one_claim_needs_its_id_in_the_groups(run):
+    find = UNITS.model_copy(update={"custom_request": "Find the claim_id with the highest billed_amount"})
+    assert "in group_by" in run(find, LimitReached("stop")).trace[0]["plan_problem"]
+    count = UNITS.model_copy(update={"custom_request": "Find the number of different member_id values"})
+    assert not run(count, LimitReached("stop")).trace[0]["plan_problem"]
+
+
+def test_a_small_group_left_out_of_a_ranking_is_named(run):
+    # The specialty with the highest cost per claim in 2021 has 20 claims, under the limit of 30.
+    p = plan(metrics=["cost_per_claim"], years=[2021], group_by=["provider_specialty"], rank="highest", top=1)
+    name = next(r[0] for r in Assistant(model=object()).calculate({"plan": p, "steps": []}, None)["steps"][0].result.rows)
+    a = run(p, say(f"{name} had [F1]."), question="Highest cost per claim by specialty, 2021?")
+    small = Database().run("SELECT provider_specialty FROM mart.fact_medical_claim WHERE service_year = 2021 AND claim_status <> 'Pended' "
+                           "GROUP BY 1 HAVING count(*) < 30 OR count(DISTINCT member_id) < 10").rows
+    assert small and name not in {s for s, in small} and all(any(s in c and "at least 30 claims" in c for c in a.caveats) for s, in small)
+
+
+def test_ties_at_the_cut_off_are_shown_and_named():
+    a = Assistant(model=object())
+    for g in ("state", "pos_description", "provider_specialty"):
+        full = a.calculate({"plan": plan(metrics=["denied_claims"], years=[2022], group_by=[g], rank="highest", top=99), "steps": []}, None)["steps"][0]
+        v = [r[1] for r in full.result.rows]
+        at = next((i for i in range(len(v) - 1) if v[i] == v[i + 1]), None)
+        if at is not None:
+            cut = a.calculate({"plan": plan(metrics=["denied_claims"], years=[2022], group_by=[g], rank="highest", top=at + 1), "steps": []}, None)["steps"][0]
+            assert len(cut.result.rows) == v.count(v[at]) + at and str(full.result.rows[at][0]) in cut.checks["tied"]
+            return
+    pytest.fail("no tie found to test with")
+
+
+def test_a_custom_step_does_not_redo_an_approved_rate(run):
+    two = UNITS.model_copy(update={"custom_request": "The denial rate and the average of service_units"})
+    a = run(two, UNITS, GOOD, OK, SAY)
+    assert "denial_rate is a listed metric" in a.script.sent[1][2] and a.status == "answered"
+
+
+def test_the_users_own_top_n_may_be_repeated(run):
+    a = run(TOP, CODES, BOTH, say(f"{A_STATE} had [F1]. The top 2 reasons are below."), question=ASK)
+    assert a.status == "answered" and "top 2 reasons" in a.text
+    bad = say(f"{A_STATE} had [F1]. The top 3 reasons are below.")
+    assert run(TOP, CODES, BOTH, bad, bad, question=ASK).status == "unverified"
+
+
+def test_five_steps_at_most(run):
+    many = [plan(metrics=[m], years=[2021], group_by=[]) for m in ("denial_rate", "claim_count", "medical_paid", "er_visits", "total_cost", "denied_dollars")]
+    a = run(*many, SAY, question="Everything, 2021?")
+    assert a.status == "answered" and len(a.steps) == 5 and "stop early" in a.unanswered[0] and a.calls <= 12
+    assert "No more steps can be run" in a.script.sent[5][2]
+
+
+def test_calls_are_kept_back_for_the_answer(run):
+    other = UNITS.model_copy(update={"custom_request": "another average"})
+    a = run(TOP, UNITS, GOOD, NO, GOOD, NO, GOOD, OK, other, finish(("which state", 1), ("units", 0)), say(f"{A_STATE} had [F1]."), question=ASK)
+    assert a.status == "answered" and a.calls <= 12 and a.unanswered and "enough model calls" in a.script.sent[-2][2]
+
+
+def test_later_steps_keep_the_period(run):
+    a = run(TOP, CODES.model_copy(update={"years": []}), BOTH, say(f"{A_STATE} had [F1]."), question=ASK)
+    assert a.status == "answered" and "service_year IN (2021)" in a.steps[1]["sql"]
+
+
+def test_numbers_of_two_steps_cannot_be_mixed_up(run):
+    """Both steps hold the same measure, for different states."""
+    tx, ca = (plan(metrics=["denial_rate"], years=[2021], group_by=[], filters=[Filter(column="state", op="in", values=[s])]) for s in ("TX", "CA"))
+    both = finish(("Texas", 1), ("California", 2))
+    facts = {f["meaning"]: f["id"] for t in run(tx, ca, both, SAY, SAY).trace for f in t.get("facts", []) if f["meaning"].startswith("Denial rate")}
+    (one, first), (two, second) = facts.items()
+    assert "TX" in one and "CA" in two
+    good, mixed = say(f"Texas had [{first}]. California had [{second}]."), say(f"Texas had [{second}]. California had [{first}].")
+    assert run(tx, ca, both, good).status == "answered" and run(tx, ca, both, mixed, mixed).status == "unverified"
+
+
+def test_ranking_leaves_small_groups_out_of_rates_but_not_totals():
+    a, rule = Assistant(model=object()), {"min_claims": 30, "min_members": 10}
+    def ranked(metric, top=3):
+        p = plan(metrics=[metric], years=[2021], group_by=["pos_description", "payer_type"], rank="highest", top=top)
+        return a.calculate({"plan": p, "steps": []}, None)["steps"][0]
+    rate, total = ranked("denial_rate", 500), ranked("medical_paid")
+    assert rate.checks["left out of the ranking"] and not any(s.is_small(rule) for s in rate.sizes.values())
+    assert "left out of the ranking" not in total.checks and len(total.result.rows) == 3
+    values = [r[-1] for r in total.result.rows]
+    assert values == sorted(values, reverse=True) and total.checks["groups add up to the total"] == "ok"  # checked before cutting
 
 
 # ---------- code-built SQL ----------
@@ -213,8 +397,8 @@ def test_every_metric_and_grouping_passes_the_guard_and_the_checks():
     a = Assistant(model=object())
     for m in a.catalog.metrics:
         for g in [[], ["year"], *[[c] for c in a.catalog.columns_for(m) if c != "drug_name_generic"][1:]]:
-            r = a.calculate({"plan": plan(metrics=[m], group_by=g)}, None)
-            assert not r["problem"], (m, g, r["problem"])
+            (step,) = a.calculate({"plan": plan(metrics=[m], group_by=g), "steps": []}, None)["steps"]
+            assert not step.problem, (m, g, step.problem)
 
 
 # ---------- checks on custom calculations ----------
@@ -245,7 +429,7 @@ def test_bad_custom_queries_are_sent_back_then_refused(run, bad, why):
     a = run(UNITS, bad, GOOD, OK, SAY)
     assert a.status == "answered" and why in a.script.sent[2][2]
     a = run(UNITS, bad, bad, bad)
-    assert a.status == "unverified" and a.calls == 4 and not a.rows
+    assert a.status == "unverified" and a.calls == 5 and not a.rows
 
 
 STAYS = "WITH s AS (SELECT DISTINCT f.member_id FROM mart.fact_medical_claim f WHERE f.service_year = 2021) SELECT avg(m.age) AS value " \
@@ -316,7 +500,7 @@ def test_members_are_traced_when_the_last_step_has_no_member_id(run):
 def test_a_tier_number_is_a_name_only_next_to_the_word_tier(run, text, status):
     p = plan(metrics=["pharmacy_paid"], years=[2021], group_by=["formulary_tier"])
     seen = run(p, LimitReached("stop"))
-    ids = {r[0]: f"F{i}" for i, r in enumerate(seen.trace[1]["result"]["rows"], 1)}
+    ids = {r[0]: f"F{i}" for i, r in enumerate(seen.trace[1]["steps"][0]["result"]["rows"], 1)}
     say = SAY.model_copy(update={"answer": text.replace("{4}", ids[4]).replace("{3}", ids[3])})
     assert run(p, say, say, say).status == status
 
@@ -328,7 +512,21 @@ def test_house_rule_on_claim_statuses(run):
     ask = "Average in Texas, 2021?"
     assert "count every claim status" in run(UNITS, left_out, GOOD, OK, SAY, question=ask).script.sent[2][2]
     assert "Leave out Pended" in run(UNITS, money, money_ok, OK, SAY, question=ask).script.sent[2][2]
-    assert run(UNITS, left_out, OK, SAY, question="Average units on settled Texas claims, 2021?").status == "answered"
+    settled = UNITS.model_copy(update={"custom_request": "average of service_units on settled claims"})
+    assert run(settled, left_out, OK, SAY, question="Average units on settled Texas claims, 2021?").status == "answered"
+
+
+def test_statuses_follow_the_step_not_the_whole_question(run):
+    """One part asks about denials. That does not let the other part leave claims out."""
+    ask = "Denial rate, average quantity and other insurance in Texas, 2021?"
+    left_out = custom(f"SELECT avg(f.service_units) AS value {FROM} AND f.claim_status IN ('Paid', 'Adjusted')")
+    assert "count every claim status" in run(UNITS, left_out, GOOD, OK, SAY, question=ask).script.sent[2][2]
+    other = UNITS.model_copy(update={"custom_request": "sum of cob_amount"})
+    for where in ("NOT IN ('Pended', 'Denied')", "IN ('Paid', 'Adjusted')", "= 'Paid'"):
+        few = custom(f"SELECT sum(f.cob_amount) AS value {FROM} AND f.claim_status {where}", "other insurance", "dollars", "total")
+        all_ = custom(f"SELECT sum(f.cob_amount) AS value {FROM} AND f.claim_status <> 'Pended'", "other insurance", "dollars", "total")
+        a = run(other, few, all_, OK, SAY, question=ask)
+        assert "Denied" in a.script.sent[2][2].split("Reason:")[1] and a.status == "answered", where
 
 
 def test_member_costs_leave_out_denied_claims(run):
@@ -373,14 +571,14 @@ def test_weekdays_must_be_names(run):
 def test_a_number_must_be_next_to_its_own_group(text, ok):
     facts = [F.Fact("F1", "", "9", 0, ("TX",)), F.Fact("F2", "", "8", 0, ("OH",)), F.Fact("F3", "", "7", 0, ("F",)),
              F.Fact("F4", "", "6", 0, ("medicare_advantage",))]
-    assert (F.problem_with(text, facts, plan(years=[2021]), []) is None) == ok
+    assert (F.problem_with(text, facts, scope(plan(years=[2021])), []) is None) == ok
 
 
 def test_custom_groups_must_add_up(run):
     good = run(BY_TYPE, grouped_units(), OK, SAY_TYPE)
     assert good.checks["groups add up to the total"] == "ok" and len(good.rows) == 3
     # Counting members once per group is not a total, but the query claims that it is.
-    bad = grouped_units("count(DISTINCT f.member_id)", "claims")
+    bad = grouped_units("count(DISTINCT f.member_id)", "claims", tail="GROUP BY f.claim_type")
     assert "do not add up" in run(BY_TYPE, bad, grouped_units(), OK, SAY_TYPE).script.sent[2][2]
 
 
@@ -410,7 +608,7 @@ def test_a_number_in_the_name_must_come_from_the_question(run):
 def test_checker_can_send_it_back_twice(run):
     assert run(UNITS, GOOD, NO, GOOD, NO, GOOD, OK, SAY).status == "answered"
     a = run(UNITS, GOOD, NO, GOOD, NO, GOOD, NO)
-    assert a.status == "unverified" and a.calls == 7
+    assert a.status == "unverified" and a.calls == 8
 
 
 # ---------- writing ----------
@@ -432,13 +630,13 @@ def test_a_bad_point_is_dropped(run):
 
 def test_the_users_own_cutoff_may_be_repeated():
     p = plan(filters=[Filter(column="n_chronic_conditions", op="at_least", values=["5"])])
-    assert F.problem_with("Members with at least 5 conditions had [F1].", FACTS, p, []) is None
-    assert F.problem_with("Members with 5 visits had [F1].", FACTS, p, [])
+    assert F.problem_with("Members with at least 5 conditions had [F1].", FACTS, scope(p), []) is None
+    assert F.problem_with("Members with 5 visits had [F1].", FACTS, scope(p), [])
 
 
-def test_longest_path_is_nine_calls(run):
+def test_longest_single_step_is_ten_calls(run):
     bad = SAY.model_copy(update={"answer": "It was 9."})
-    assert run(UNITS, GOOD, NO, GOOD, NO, GOOD, OK, bad, SAY).calls == 9
+    assert run(UNITS, GOOD, NO, GOOD, NO, GOOD, OK, bad, SAY).calls == 10
 
 
 def test_limit_ends_with_a_message(run):
@@ -467,7 +665,7 @@ FACTS = [F.Fact("F1", "", "10.00%"), F.Fact("F2", "", "1.00 percentage points", 
     ("Ten claims, [F1].", False), ("[F1] of 2021% were denied.", False),
 ])
 def test_text_check(text, ok):
-    assert (F.problem_with(F.link(text, FACTS), FACTS, plan(years=[2021]), []) is None) == ok
+    assert (F.problem_with(F.link(text, FACTS), FACTS, scope(plan(years=[2021])), []) is None) == ok
 
 
 def test_a_number_typed_and_cited_is_shown_once():
@@ -487,8 +685,8 @@ def test_footnote_style_ids_are_removed(text, shown):
 
 def test_age_groups_may_be_named():
     p = plan(group_by=["age_band"])
-    assert F.problem_with("Members aged 35-49 had [F1].", FACTS, p, ["18-34", "35-49"]) is None
-    assert F.problem_with("Members aged 35-49 had [F1].", FACTS, p, ["18-34"])
+    assert F.problem_with("Members aged 35-49 had [F1].", FACTS, scope(p), ["18-34", "35-49"]) is None
+    assert F.problem_with("Members aged 35-49 had [F1].", FACTS, scope(p), ["18-34"])
 
 
 def test_chance_calculation_against_published_values():

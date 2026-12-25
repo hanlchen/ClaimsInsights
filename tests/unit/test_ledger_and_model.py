@@ -139,3 +139,17 @@ def test_every_call_has_an_output_limit_and_a_strict_format(ledger):
     assert r["inferenceConfig"]["maxTokens"] == 1000
     schema = json.loads(r["outputConfig"]["textFormat"]["structure"]["jsonSchema"]["schema"])
     assert schema["additionalProperties"] is False and schema["required"] == ["word"]
+
+
+def test_an_expired_sign_in_costs_nothing_but_a_timeout_counts_in_full(ledger):
+    from botocore.exceptions import LoginRefreshRequired, NoCredentialsError, ReadTimeoutError
+    from claims.agents.model import ModelFailed, NotSignedIn
+    before = ledger.spent()
+    for error in (LoginRefreshRequired(), NoCredentialsError()):
+        usage = Usage()
+        with pytest.raises(NotSignedIn, match="aws login"):
+            model(ledger, error).ask("planner", "s", "m", Reply, usage)
+        assert ledger.spent() == before and usage.dollars == 0
+    with pytest.raises(ModelFailed):
+        model(ledger, ReadTimeoutError(endpoint_url="x")).ask("planner", "s", "m", Reply, Usage())
+    assert ledger.spent() > before

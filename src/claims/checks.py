@@ -159,6 +159,27 @@ def members_counted_once(sql: str, db: Database) -> str:
     return "ok" if checked else "not needed"
 
 
+def about_statuses(question: str, request: str) -> str:
+    """The status words of the question that this step is about. Another part of the question may be about statuses."""
+    roots = [w.lower()[:4] for w in STATUS_WORDS.findall(request)]
+    return " ".join(w for w in STATUS_WORDS.findall(question) if w.lower()[:4] in roots)
+
+
+def _statuses_kept(select: exp.Select) -> set[str]:
+    """Which statuses pass the conditions in WHERE that are only about claim_status."""
+    where = select.args.get("where")
+    parts = [p for p in (where.this.flatten() if isinstance(where.this, exp.And) else [where.this])] if where else []
+    parts = [p for p in parts if (c := list(p.find_all(exp.Column))) and {x.name.lower() for x in c} == {"claim_status"}]
+    kept = {"Paid", "Denied", "Adjusted", "Pended"}
+    for p in parts:
+        p = p.unnest()
+        text = {str(x.this).lower() for x in p.find_all(exp.Literal)}
+        no = isinstance(p, (exp.Not, exp.NEQ))
+        if isinstance(p.unnest() if not isinstance(p, exp.Not) else p.this.unnest(), (exp.In, exp.EQ, exp.NEQ)):
+            kept = {s for s in kept if (s.lower() in text) != no}
+    return kept
+
+
 def right_statuses(sql: str, question: str, db: Database) -> str:
     """House rules. Money leaves out Pended claims, and member costs leave out Denied ones too (both approved in A3).
     Things that happened count every status."""
@@ -178,6 +199,11 @@ def right_statuses(sql: str, question: str, db: Database) -> str:
         if claims is None:
             continue
         money_used = True
+        if not question:  # nothing about statuses was asked, so only the house rules apply
+            need = {"Paid", "Adjusted"} | (set() if used & MEMBER_MONEY else {"Denied"})
+            if missing := need - _statuses_kept(select):
+                raise CheckFailed(f"Count {' and '.join(sorted(missing))} claims too. For this amount, leave out only "
+                                  f"{'Pended and Denied' if used & MEMBER_MONEY else 'Pended'} claims.")
         wrong = [] if re.search(r"\bpend", question, re.I) else ["Pended"]
         if used & MEMBER_MONEY and not re.search(r"\b(denied|denials?)\b", question, re.I):
             wrong.append("Denied")

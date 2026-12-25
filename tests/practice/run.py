@@ -37,6 +37,8 @@ def go(i):
     q, _, reply = Q[i]["q"].partition("|")
     assistant = Assistant()
     a = assistant.ask(q)
+    if "sign-in has expired" in a.text:
+        raise SystemExit(a.text)
     if a.status == "clarify":
         a = assistant.ask(reply or "Use the year in the question", Asked(q, a.text, a.calls, a.dollars))
     retries = sum(bool(t.get("problem") or t.get("plan_problem")) for t in a.trace)

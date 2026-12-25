@@ -11,7 +11,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from itertools import pairwise
 
-from claims.plan import Catalog, Plan
+from claims.plan import Catalog, Filter
 from claims.checks import GroupSize, group_label
 
 MAX_FACTS = 60
@@ -41,6 +41,14 @@ def show(value: float | None, unit: str) -> str:
 
 
 @dataclass
+class Scope:
+    """What the written answer may mention: every period and filter used by the steps behind it."""
+    years: list[int]
+    filters: list[Filter]
+    phrases: tuple[str, ...] = ()  # such as "top 3", when the user asked for it
+
+
+@dataclass
 class Measure:
     """One value column of a result: an approved metric or a custom calculation."""
     key: str
@@ -48,15 +56,19 @@ class Measure:
     unit: str
 
 
-def build(measures: list[Measure], group_by: list[str], rows: list[tuple], sizes: dict[tuple, GroupSize]) -> list[Fact]:
+def build(measures: list[Measure], group_by: list[str], rows: list[tuple], sizes: dict[tuple, GroupSize],
+          first: int = 1, about: str = "", must_name: tuple[str, ...] = (), most: int = MAX_FACTS) -> list[Fact]:
+    """about: the filters and period behind these numbers. must_name: what a sentence has to name besides the group,
+    because another step holds the same measure for something else."""
     facts: list[Fact] = []
     n = len(group_by)
 
     timed = [i for i, g in enumerate(group_by) if g in ("year", "month")]
 
     def add(meaning, text, direction=0, key=()):
-        if len(facts) < MAX_FACTS:
-            facts.append(Fact(f"F{len(facts) + 1}", meaning, text, direction, tuple(group_label(k) for k in key)))
+        if len(facts) < most:
+            facts.append(Fact(f"F{first + len(facts)}", meaning + (f" ({about})" if about else ""), text, direction,
+                              tuple(group_label(k) for k in key) + must_name))
 
     def groups(key):
         return tuple(k for i, k in enumerate(key) if i not in timed)
@@ -123,7 +135,7 @@ def notes(catalog: Catalog, measures: list[Measure], group_by: list[str], sizes:
         limit = f"under {small['min_claims']} claims or {small['min_members']} members"
         totals = all(m.unit in ("dollars", "claims") for m in measures)
         found.append((f"Small groups, so treat them with care ({limit}): " if totals else f"Too small to rank ({limit}): ")
-                     + "; ".join(sorted(tiny)) + ".")
+                     + ("; ".join(sorted(tiny)) if len(tiny) <= 8 else f"{len(tiny)} groups") + ".")
     if any(m.key == "denial_rate" for m in measures) and len(sizes) > 1:
         at = group_by.index("year") if "year" in group_by and len(group_by) > 1 else None
         sets = defaultdict(list)
@@ -190,7 +202,7 @@ def names_group(sentence: str, group: str) -> bool:
     return any(w and re.search(rf"(?<!\w)(?:{w})(?!\w)", sentence, flags if w != ways[2] else re.I) for w in ways)
 
 
-def problem_with(text: str, facts: list[Fact], plan: Plan, labels: list[str], need_fact: bool = True) -> str | None:
+def problem_with(text: str, facts: list[Fact], plan: Scope, labels: list[str], need_fact: bool = True) -> str | None:
     """Why this text may not be shown, or None."""
     known = {f.id: f for f in facts}
     used = re.findall(r"\[(F\d+)\]", text)
@@ -200,6 +212,7 @@ def problem_with(text: str, facts: list[Fact], plan: Plan, labels: list[str], ne
     rest = re.sub(r"\[F\d+\]", " ", text)
     # Allowed outside facts: years in the plan, the rate names, and group names that contain digits.
     allowed = [str(y) for y in plan.years] + ["1,000 members"]
+    allowed += plan.phrases
     allowed += [x for x in labels if re.search(r"\d", x) and not (x.isdigit() and len(x) < 3)]  # codes such as a DRG
     if len(plan.years) == 3:
         allowed += ["three years"]

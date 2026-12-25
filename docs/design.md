@@ -119,6 +119,21 @@ question -> Planner -+-> approved metric, or part of a rate -> code writes the S
 - **Own SQL:** `uv run claims-sql` runs read-only queries without any model.
 - **Limits of this:** a custom calculation has no approved definition to compare with, and the Checker model has passed wrong queries. The code checks catch the kinds of mistake listed here, not every possible one.
 
+### Several steps per question (version 2, step 3, 2026-12-25)
+
+```
+question -> Planner -> run_step (code SQL) or custom_sql (Analyst, checks, Checker) -> result back to Planner -> ... -> finish -> Writer -> number check
+```
+
+- **Limits:** 5 data steps, 12 model calls and $0.25 a question. The last calls are kept back for writing the answer.
+- **Thinks first:** the Planner writes its thinking before it picks an action. Picking first made it grab the nearest metric.
+- **Finish** lists every part of the question with the step that answers it. Code refuses a step without a result, and a missing part without a valid reason. Parts that cannot be answered are named in the answer.
+- **No stand-ins:** if the user names something specific (copays, units of service, length of stay and so on), a step in the answer has to read that column. Money never answers "how often".
+- **A step the Planner rejects** is never used for the answer.
+- **Ranking is done by code.** Rates and averages of small groups are left out and named. Ties at the cut-off are shown.
+- **Two steps with the same measure:** each number has to share a sentence with the group or year it belongs to.
+- **Claim statuses** follow the step, not the whole question, so a question that also mentions denials does not change another part.
+
 ## 3. Data model
 
 | Layer | Contents |

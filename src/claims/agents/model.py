@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import time
 from dataclasses import dataclass, field
 
@@ -17,12 +18,20 @@ NOT_BILLED = {"ThrottlingException", "ValidationException", "AccessDeniedExcepti
               "ExpiredTokenException", "UnrecognizedClientException", "ServiceUnavailableException"}
 
 
+# The sign-in is checked on this computer before anything is sent, so these cost nothing.
+NOT_SIGNED_IN = re.compile(r"Login|Credential|SSO|TokenRetrieval|ProfileNotFound")
+
+
 class LimitReached(Exception):
     """This question used up its calls or its money."""
 
 
 class ModelFailed(Exception):
     """The model could not be reached, or did not return a usable reply."""
+
+
+class NotSignedIn(ModelFailed):
+    """Nothing was sent, because the AWS sign-in has expired."""
 
 
 @dataclass
@@ -134,9 +143,11 @@ class BedrockModel:
                     continue
                 raise ModelFailed(f"AWS refused the model call ({code}).") from None
             except aws.BotoCoreError as e:
+                if NOT_SIGNED_IN.search(type(e).__name__):
+                    self.ledger.settle(call_id, 0.0, error=type(e).__name__)
+                    raise NotSignedIn("Your AWS sign-in has expired. Run: aws login --profile claims-admin") from None
                 usage.calls, usage.dollars = usage.calls + 1, usage.dollars + most
-                raise ModelFailed(f"The model could not be reached ({type(e).__name__}). "
-                                  "If your sign-in expired, run: aws login --profile claims-admin") from None
+                raise ModelFailed(f"The model could not be reached ({type(e).__name__}).") from None
             break
 
         tokens_in, tokens_out = r["usage"]["inputTokens"], r["usage"]["outputTokens"]
