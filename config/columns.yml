@@ -52,6 +52,7 @@ fact_medical_claim:
     service_month: First day of the month of service.
     rendering_npi: The provider who gave the care. This is what "provider" means. Join to dim_provider.provider_npi.
     provider_specialty: Specialty of that provider.
+    provider_state: Where that provider is. A member can see a provider in another state; where the member lives is dim_member.state.
     network_status: In-Network or Out-of-Network.
     primary_icd10_cm: Main diagnosis code. Unrelated to the procedure in this made-up data.
     dx2: Second diagnosis code.
@@ -78,7 +79,7 @@ fact_medical_claim:
     preventive_flag: 1 for preventive care, such as screenings.
     elective_flag: 1 for planned care that is not urgent.
     high_cost_flag: 1 for an unusually expensive claim. In this data, every one was billed above 10000 dollars.
-    readmission_flag_30d: 1 if the stay began within 30 days of an earlier stay. Only on inpatient claims.
+    readmission_flag_30d: 1 if the dataset marks the stay as a return within 30 days of an earlier stay. For about 1 in 10 of them no such earlier stay is in the data. Only on inpatient claims.
     fraud_label: 1 on claims labeled as fraud at random. May only be counted in total, never split, ranked or explained.
     dq_member_cost_above_allowed: 1 if member_oop is more than allowed_amount. Our own data quality mark.
     dq_paid_plus_member_not_allowed: 1 if paid_amount + member_oop is not allowed_amount. Our own data quality mark.
@@ -122,3 +123,81 @@ member_month:
     member_id: The member. Count different member_id values for a number of members.
     month_start: First day of the month.
     year: Year of the month.
+
+# A check for every fact stated above. says: words copied from the meaning. sql: true when the data agrees.
+# tests/metrics/test_catalog.py runs them, and fails if a meaning states a fact that has no check here.
+checks:
+  dim_member:
+    - {column: about, says: "500 members, all enrolled for the whole of 2021 to 2023", sql: "count(*) = 500 AND max(enrollment_start) <= DATE '2021-01-01' AND min(enrollment_end) >= DATE '2023-12-31'"}
+    - {column: about, says: "One row per member", sql: "count(*) = count(DISTINCT member_id)"}
+    - {column: age, says: "one value per member", sql: "count(*) = count(DISTINCT member_id)"}
+    - {column: sex, says: "F or M", sql: "bool_and(sex IN ('F', 'M'))"}
+    - {column: state, says: "two-letter code such as TX", sql: "bool_and(length(state) = 2) AND bool_or(state = 'TX')"}
+    - {column: payer_type, says: "commercial, medicaid, medicare_advantage or self_insured", sql: "bool_and(payer_type IN ('commercial', 'medicaid', 'medicare_advantage', 'self_insured')) AND count(DISTINCT payer_type) = 4"}
+    - {column: plan_type, says: "HMO or PPO", sql: "bool_or(plan_type = 'HMO') AND bool_or(plan_type = 'PPO')"}
+    - {column: dual_eligible_flag, says: "they are all under medicare_advantage", sql: "bool_and(payer_type = 'medicare_advantage') FILTER (WHERE dual_eligible_flag = 1)"}
+    - {column: lis_flag, says: "it is also 1 for every medicaid member", sql: "bool_and(lis_flag = 1) FILTER (WHERE payer_type = 'medicaid')"}
+    - {column: hcc_risk_score, says: "One value per member", sql: "count(*) = count(DISTINCT member_id)"}
+    - {column: hcc_risk_score, says: "1.0 is average", sql: "avg(hcc_risk_score) BETWEEN 0.75 AND 1.25"}
+    - {column: n_chronic_conditions, says: "0 to 6", sql: "min(n_chronic_conditions) = 0 AND max(n_chronic_conditions) = 6"}
+    - {column: n_chronic_conditions, says: "One value per member", sql: "count(*) = count(DISTINCT member_id)"}
+  dim_provider:
+    - {column: about, says: "150 doctors", sql: "count(*) = 150"}
+    - {column: about, says: "One row per provider", sql: "count(*) = count(DISTINCT provider_npi)"}
+    - {column: provider_type, says: "PCP (primary care), Specialist, Hospital/Facility or Ancillary", sql: "bool_and(provider_type IN ('PCP', 'Specialist', 'Hospital/Facility', 'Ancillary')) AND count(DISTINCT provider_type) = 4"}
+    - {column: specialty, says: "The same as provider_specialty on the claim", sql: "(SELECT count(*) FROM mart.fact_medical_claim c JOIN mart.dim_provider p ON p.provider_npi = c.rendering_npi WHERE p.specialty <> c.provider_specialty) = 0"}
+  dim_denial_code:
+    - {column: about, says: "10 denial codes", sql: "count(*) = 10"}
+    - {column: denial_code, says: "such as CO-15", sql: "bool_or(denial_code = 'CO-15')"}
+  fact_medical_claim:
+    - {column: about, says: "One row per medical claim", sql: "count(*) = count(DISTINCT claim_id)"}
+    - {column: claim_type, says: "Institutional-IP (inpatient stay)", sql: "bool_and(claim_type IN ('Professional', 'Institutional-OP', 'Institutional-IP')) AND count(DISTINCT claim_type) = 3"}
+    - {column: claim_status, says: "Paid, Denied, Adjusted (paid after a change) or Pended", sql: "bool_and(claim_status IN ('Paid', 'Denied', 'Adjusted', 'Pended')) AND count(DISTINCT claim_status) = 4"}
+    - {column: network_status, says: "In-Network or Out-of-Network", sql: "bool_and(network_status IN ('In-Network', 'Out-of-Network'))"}
+    - {column: cpt_category, says: "Surgery, Radiology, Pathology/Lab or Medicine", sql: "bool_and(cpt_category IN ('E&M', 'Surgery', 'Radiology', 'Pathology/Lab', 'Medicine')) AND count(DISTINCT cpt_category) = 5"}
+    - {column: drg_code, says: "Empty on other claims", sql: "count(drg_code) FILTER (WHERE claim_type <> 'Institutional-IP') = 0"}
+    - {column: mdc_code, says: "Empty on other claims", sql: "count(mdc_code) FILTER (WHERE claim_type <> 'Institutional-IP') = 0"}
+    - {column: revenue_code, says: "Empty on Professional claims", sql: "count(revenue_code) FILTER (WHERE claim_type = 'Professional') = 0"}
+    - {column: place_of_service, says: "Do not use 21 to find inpatient stays", sql: "bool_or(claim_type <> 'Institutional-IP') FILTER (WHERE place_of_service = '21')"}
+    - {column: service_units, says: "1 to 3", sql: "min(service_units) = 1 AND max(service_units) = 3"}
+    - {column: length_of_stay, says: "It is 0 on every claim that is not Institutional-IP", sql: "bool_and(length_of_stay = 0) FILTER (WHERE claim_type <> 'Institutional-IP')"}
+    - {column: member_oop, says: "deductible + copay + coinsurance exactly", sql: "bool_and(abs(member_oop - member_deductible - member_copay - member_coinsurance) < 0.011)"}
+    - {column: denial_code, says: "Empty unless claim_status is Denied", sql: "count(denial_code) FILTER (WHERE claim_status <> 'Denied') = 0"}
+    - {column: high_cost_flag, says: "every one was billed above 10000 dollars", sql: "min(billed_amount) FILTER (WHERE high_cost_flag = 1) > 10000"}
+    - {column: readmission_flag_30d, says: "Only on inpatient claims", sql: "bool_and(claim_type = 'Institutional-IP') FILTER (WHERE readmission_flag_30d = 1)"}
+    - column: readmission_flag_30d
+      says: "within 30 days of an earlier stay. For about 1 in 10 of them no such earlier stay is in the data"
+      sql: >-
+        count(*) > 0 AND (SELECT avg(CASE WHEN EXISTS (SELECT 1 FROM mart.fact_medical_claim e WHERE e.member_id = s.member_id AND e.claim_id <> s.claim_id
+        AND e.claim_type = 'Institutional-IP' AND e.service_date_to <= s.service_date_from AND s.service_date_from - e.service_date_to <= 30)
+        THEN 1.0 ELSE 0 END) FROM mart.fact_medical_claim s WHERE s.readmission_flag_30d = 1) BETWEEN 0.85 AND 0.95
+    - {column: dq_member_cost_above_allowed, says: "1 if member_oop is more than allowed_amount", sql: "bool_and(member_oop > allowed_amount) FILTER (WHERE dq_member_cost_above_allowed = 1)"}
+    - {column: dq_paid_plus_member_not_allowed, says: "1 if paid_amount + member_oop is not allowed_amount", sql: "bool_and(paid_amount + member_oop <> allowed_amount) FILTER (WHERE dq_paid_plus_member_not_allowed = 1)"}
+    - {column: dq_adjudicated_before_service_end, says: "1 if the claim was decided before the service ended", sql: "bool_and(adjudication_date < service_date_to) FILTER (WHERE dq_adjudicated_before_service_end = 1)"}
+  fact_pharmacy_claim:
+    - {column: about, says: "One row per filled prescription", sql: "count(*) = count(DISTINCT rx_claim_id)"}
+    - {column: supply_end_date, says: "always fill_date + days_supply", sql: "bool_and(supply_end_date = fill_date + days_supply)"}
+    - {column: therapeutic_class, says: "such as Statins", sql: "bool_or(therapeutic_class = 'Statins')"}
+    - {column: formulary_tier, says: "1 (cheapest copay) to 4 (specialty drugs)", sql: "min(formulary_tier) = 1 AND max(formulary_tier) = 4 AND avg(copay_amount) FILTER (WHERE formulary_tier = 1) < avg(copay_amount) FILTER (WHERE formulary_tier = 2)"}
+    - {column: days_supply, says: "7, 30, 60 or 90", sql: "bool_and(days_supply IN (7, 30, 60, 90)) AND count(DISTINCT days_supply) = 4"}
+    - {column: refill_number, says: "0 for the first fill", sql: "min(refill_number) = 0"}
+    - {column: pharmacy_type, says: "Retail, Mail Order, Specialty or LTC", sql: "bool_and(pharmacy_type IN ('Retail', 'Mail Order', 'Specialty', 'LTC')) AND count(DISTINCT pharmacy_type) = 4"}
+    - {column: specialty_rx_flag, says: "The same as formulary_tier 4", sql: "bool_and((specialty_rx_flag = 1) = (formulary_tier = 4))"}
+    - {column: gross_amount_due, says: "ingredient_cost + dispensing_fee exactly", sql: "bool_and(abs(gross_amount_due - ingredient_cost - dispensing_fee) < 0.011)"}
+    - {column: plan_paid, says: "gross_amount_due - copay_amount - dir_fee_amount, never below 0", sql: "bool_and(abs(plan_paid - greatest(gross_amount_due - copay_amount - dir_fee_amount, 0)) < 0.011)"}
+    - {column: dir_fee_amount, says: "Already taken off plan_paid", sql: "bool_and(abs(plan_paid - greatest(gross_amount_due - copay_amount - dir_fee_amount, 0)) < 0.011)"}
+    - {column: dq_copay_above_gross, says: "1 if the copay is more than the full price", sql: "bool_and(copay_amount > gross_amount_due) FILTER (WHERE dq_copay_above_gross = 1)"}
+  member_month:
+    - {column: about, says: "One row per member for each month enrolled", sql: "count(*) = count(DISTINCT (member_id, month_start))"}
+
+# Words that look like a fact but are a rule or a definition, so there is nothing to check.
+not_facts:
+  - "Use it to join"
+  - "1 if"            # what a flag means
+  - "1 for"
+  - "1 on claims labeled as fraud"
+  - "1 on fills labeled as fraud"
+  - "Never use it to choose"
+  - "never split"
+  - "then 1, 2 and so on"
+  - "per-1,000 rates"

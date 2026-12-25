@@ -18,5 +18,5 @@ limits:
   steps_per_question: 5
   dollars_per_question: 0.25
   project_cap: 10.00
-  # Work stops here until Han says yes. Change to 8.00 after his yes at $5, then to 10.00 after his yes at $8.
-  approved_up_to: 5.00
+  # Han approved the full $10 on 2026-12-25. The project_cap above stays the hard limit.
+  approved_up_to: 10.00

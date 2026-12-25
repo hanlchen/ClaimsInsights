@@ -108,7 +108,7 @@ Keep these in one file (for example `metrics.yml`) with name, meaning, SQL, vali
 | Denial rate | Denied claims / (Paid + Denied + Adjusted). Pended excluded |
 | Denied dollars | Sum of `billed_amount` on denied claims |
 | Medical paid | Sum of `paid_amount` on medical claims |
-| Pharmacy paid | Sum of `plan_paid`, before DIR fees |
+| Pharmacy paid | Sum of `plan_paid`. Copays and DIR fees are already taken off |
 | Total cost of care | Medical paid + pharmacy paid |
 | Member months | Months enrolled within 2021 to 2023, from enrollment dates |
 | Cost per member per month (PMPM) | Cost / member months, for the same group and period |

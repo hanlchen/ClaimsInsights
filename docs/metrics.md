@@ -26,7 +26,7 @@ Every example uses the same small group: the **88 Texas members in 2021**. They 
 | Metric | Definition | Worked example |
 |---|---|---|
 | Medical paid | Plan paid on medical claims. Pended left out | $583,431.92 + $36,011.44 + $0 = **$619,443.36** |
-| Pharmacy paid | Plan paid on pharmacy claims, after copay and DIR fees | **$798,857.38** |
+| Pharmacy paid | What the plan paid for prescriptions. Copays and DIR fees are already taken off | **$798,857.38** |
 | Total cost of care | Medical paid + pharmacy paid | $619,443.36 + $798,857.38 = **$1,418,300.74** |
 | Member months | Members enrolled on the first of each month, added up | 88 members x 12 months = **1,056** |
 | Medical cost per member per month | Medical paid / member months | $619,443.36 / 1,056 = **$586.59** |

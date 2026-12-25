@@ -13,6 +13,7 @@ dependencies = [
 ]
 
 [project.scripts]
+claims-catalog = "claims.data_catalog:main"
 claims-build = "claims.ingest.build:main"
 claims-ask = "claims.cli:main"
 claims-sql = "claims.sql_cli:main"

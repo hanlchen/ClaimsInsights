@@ -93,7 +93,7 @@ def test_definitions_are_complete(con):
 
 
 def test_breakdown_columns_exist(con):
-    where = {"member": "dim_member", "medical_claim": "fact_medical_claim", "denial": "fact_medical_claim",
+    where = {"member": "dim_member", "medical_claim": "fact_medical_claim", "denial": "fact_medical_claim", "provider": "fact_medical_claim",
              "pharmacy_claim": "fact_pharmacy_claim"}
     for group, view in where.items():
         have = {r[0] for r in con.execute(f"DESCRIBE mart.{view}").fetchall()}

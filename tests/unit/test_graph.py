@@ -42,10 +42,10 @@ class Script:
 
 
 def plan(metrics=("denial_rate",), years=(2021, 2022), group_by=("year",), filters=(), status="metric", message="",
-         request="", reason="", detail="", rank="", top=0, parts=(), why="for the question"):
+         request="", reason="", detail="", rank="", top=0, base=0, parts=(), why="for the question"):
     action = {"metric": "run_step", "custom": "custom_sql", "clarify": "ask_user"}.get(status, status)
     return Plan(thinking="", action=action, reason=why, message=message, metrics=list(metrics), custom_request=request, years=list(years),
-                group_by=list(group_by), filters=list(filters), rank=rank, top=top, decline_reason=reason, decline_detail=detail,
+                group_by=list(group_by), filters=list(filters), rank=rank, top=top, base_year=base, decline_reason=reason, decline_detail=detail,
                 parts=list(parts))
 
 
@@ -59,8 +59,8 @@ def finish(*parts):
                 parts=[Part(part=p[0], step=p[1], decline_reason=(p + ("", ""))[2], decline_detail=(p + ("", ""))[3]) for p in parts])
 
 
-def custom(sql, name="average units", unit="number", kind="average"):
-    return SQLReply(sql=sql, name=name, unit=unit, kind=kind, assumptions=["Every claim status was counted."])
+def custom(sql, name="average units", unit="number", kind="average", approved_metric=""):
+    return SQLReply(sql=sql, name=name, unit=unit, kind=kind, assumptions=["Every claim status was counted."], approved_metric=approved_metric)
 
 
 def decline(reason="columns_missing", detail="weather", message="The data has no weather."):
@@ -482,7 +482,7 @@ def test_which_year_can_be_answered_with_the_year_alone(run):
     sql = "SELECT f.service_year AS year, count(*) AS value FROM mart.fact_medical_claim f WHERE f.service_year IN (2021, 2022, 2023) " \
           "GROUP BY f.service_year ORDER BY value DESC, year LIMIT 1"
     a = run(p, custom(sql, "claims", "claims", "total"), OK, SAY.model_copy(update={"answer": "It was 2023."}))
-    assert a.status == "answered" and a.text == "It was 2023. The number for 2023 is 4,302."
+    assert a.status == "answered" and a.text == "It was 2023, with 4,302 claims."
 
 
 def test_members_are_traced_when_the_last_step_has_no_member_id(run):
@@ -699,7 +699,7 @@ def test_chance_calculation_against_published_values():
 
 def test_every_visible_column_is_explained_and_nothing_else():
     catalog = Assistant(model=object()).catalog
-    assert {v: set(g["columns"]) for v, g in catalog.guide.items()} == {v: set(c) for v, c in catalog.views.items()}
+    assert {v: set(catalog.guide[v]["columns"]) for v in catalog.views} == {v: set(c) for v, c in catalog.views.items()}
     assert "member_oop DECIMAL(12,2): Everything the member pays" in catalog.schema()
     assert "fact_pharmacy_claim" not in catalog.schema(views={"dim_member"})
 
@@ -724,3 +724,35 @@ def test_no_test_question_or_answer_in_prompts_or_config():
             for group in ("rate", "dollars", "per_1000"):
                 for value in item.get(group, {}).values():
                     assert str(value) not in text, (key, value)
+
+
+def test_why_a_rate_changed_shows_the_change_and_says_the_cause_is_unknown(run):
+    rate = plan(metrics=["denial_rate"], years=[2021, 2022], group_by=["year"])
+    no = decline(reason="data_rule", detail="no_cause", message="Not known.")
+    a = run(rate, no, say("The denial rate fell from 2021 to 2022, from [F1] to [F2]."), question="Why did the denial rate change from 2021 to 2022?")
+    assert a.status == "answered" and any("not why" in u for u in a.unanswered)
+
+
+def test_a_retry_shows_the_analyst_its_own_rows(run):
+    a = run(UNITS, GOOD, NO, GOOD, OK, SAY)
+    assert "It returned (1 rows" in a.script.sent[3][2] and "wrong year" in a.script.sent[3][2]
+
+
+def test_a_value_not_in_the_data_is_never_zero(run):
+    missing = decline(reason="not_in_data", detail="Motrin", message="It was $0.")
+    a = run(missing, question="What did we spend on Motrin?")
+    assert a.status == "declined" and "Motrin is not in this data" in a.text and "It was $0" not in a.text
+    there = decline(reason="not_in_data", detail="Glucophage", message="")
+    assert "Metformin 500mg" in run(there, LimitReached("stop"), question="What did we spend on Glucophage?").trace[0]["plan_problem"]
+
+
+def test_not_in_data_is_only_for_something_the_user_named(run):
+    odd = decline(reason="not_in_data", detail="a method to explain changes", message="")
+    assert "only for a value the user named" in run(odd, LimitReached("stop"), question="What did we spend on Motrin?").trace[0]["plan_problem"]
+
+
+def test_the_part_that_asks_why_always_gets_the_same_plain_reason(run):
+    rate = plan(metrics=["denial_rate"], years=[2021, 2022], group_by=["year"])
+    done = finish(("denial rate in 2021 and 2022", 1), ("why it changed", 0, "columns_missing", "a method"))
+    a = run(rate, done, say("The denial rate fell from 2021 to 2022, from [F1] to [F2]."), question="Why did the denial rate change from 2021 to 2022?")
+    assert a.status == "answered" and len(a.unanswered) == 1 and "not why" in a.unanswered[0]

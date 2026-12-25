@@ -28,7 +28,7 @@ class GroupSize:
     one_claim: bool = False  # the row is a single claim that was looked up, not a group to generalize from
 
     def is_small(self, rule: dict) -> bool:
-        return not self.one_claim and (self.members < rule["min_members"] or self.members < rule["min_members"] or (self.claims is not None and self.claims < rule["min_claims"]))
+        return not self.one_claim and (self.members < rule["min_members"] or (self.claims is not None and self.claims < rule["min_claims"]))
 
 
 def group_label(key) -> str:
@@ -80,6 +80,20 @@ def custom_groups_add_up(sql: str, db: Database, result: Result, groups: list[st
     return "ok"
 
 
+def _repeats_do_not_matter(select: exp.Select) -> bool:
+    """A step that only counts different members or claims, or only lists different members, gives the same result
+    however often a join repeats a row. This is what lets a query ask whether a member also has another claim."""
+    ids = {"member_id"} | CLAIM_IDS
+    outs = [e.unalias() for e in select.expressions]
+    if select.args.get("distinct"):
+        return all(isinstance(e, exp.Column) for e in outs)
+    if any(isinstance(e, exp.Star) or (isinstance(e, exp.Column) and not select.args.get("group")) for e in outs):
+        return False
+    found = [f for e in outs for f in e.find_all(exp.AggFunc)]
+    return bool(found) and all(isinstance(f, exp.Count) and isinstance(f.this, exp.Distinct)
+                               and [c.name.lower() for c in f.this.expressions if isinstance(c, exp.Column)] in [[i] for i in ids] for f in found)
+
+
 def joins_repeat_no_claims(sql: str, db: Database) -> str:
     """For every join that touches claims, count the claims with and without repeats."""
     tree = sqlglot.parse_one(sql, read="duckdb")
@@ -88,7 +102,7 @@ def joins_repeat_no_claims(sql: str, db: Database) -> str:
     bodies = {c.alias.lower(): c.this for c in tree.find_all(exp.CTE)}
     checked = False
     for select in tree.find_all(exp.Select):
-        if not select.args.get("joins"):
+        if not select.args.get("joins") or _repeats_do_not_matter(select):
             continue
         origin = select.args.get("from_") or select.args.get("from")
         for source in [origin.this] + [j.this for j in select.args["joins"]]:
@@ -272,6 +286,24 @@ def year_is_service_year(sql: str, question: str) -> str:
         if table in tables and column not in columns:
             raise CheckFailed(f"Filter {table} on {column} to set the period.")
     return "service or fill year"
+
+
+def days_run_forward(sql: str, question: str) -> str:
+    """House rule: "within 7 days of" an event means from that day up to 7 days after it, unless the user says before."""
+    if not re.search(r"\bwithin\b.*\b(days?|weeks?)\b", question, re.I) or re.search(r"\b(before|either side|prior)\b", question, re.I):
+        return "not needed"
+    tree = sqlglot.parse_one(sql, read="duckdb")
+    if any({c.name.lower() for c in a.find_all(exp.Column)} & {"fill_date", "service_date_from", "service_date_to"} for a in tree.find_all(exp.Abs)):
+        raise CheckFailed("Do not use abs() on the days between two dates. Within N days of an event means from the same day up to N days after it.")
+    return "from the same day to the days after"
+
+
+def name_the_value(sql: str, columns: int) -> str:
+    """The last column is the value. If the model forgot to name it, name it."""
+    tree = sqlglot.parse_one(sql, read="duckdb")
+    if isinstance(tree, exp.Select) and len(tree.expressions) == columns and not isinstance(tree.expressions[-1], (exp.Alias, exp.Star, exp.Column)):
+        tree.expressions[-1].replace(exp.alias_(tree.expressions[-1].copy(), "value"))
+    return tree.sql(dialect="duckdb")
 
 
 def readable_groups(sql: str) -> str:

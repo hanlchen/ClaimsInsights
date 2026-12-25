@@ -134,6 +134,22 @@ question -> Planner -> run_step (code SQL) or custom_sql (Analyst, checks, Check
 - **Two steps with the same measure:** each number has to share a sentence with the group or year it belongs to.
 - **Claim statuses** follow the step, not the whole question, so a question that also mentions denials does not change another part.
 
+### "Why", providers, values and definitions (version 2, step 4, 2026-12-25)
+
+- **Why a cost changed:** `why.py` splits the change between two years into volume, mix and average cost. No model is involved. Text may say "contributed to", never "caused".
+- **Providers:** each is shown with specialty and state, and compared with its own specialty. The answer also says who has the most claims.
+- **Plain fallback:** for these two, code writes a plain answer. It is shown if the Writer's text fails the number check twice, and goes through the same check.
+- **A number must match its words:** the group named in a sentence has to be the group the number covers, and two measures cannot be swapped.
+- **Data catalog:** `config/catalog.yml` is generated with `uv run claims-catalog`. Meanings stay in `config/columns.yml`, with a check beside every fact. Tests fail if either no longer matches the data.
+- **Values:** both the Planner and the Analyst see every value of text and code columns with 60 or fewer. Code checks each filter value before anything runs and suggests the closest ones.
+- **Not in the data** is its own reason to decline, written by code, so it can never come out as $0.
+- **Approved definitions in custom SQL:** the Analyst sees every formula. Code recognizes an approved metric by name or by shape and refuses any other formula for it.
+- **Retries** show the Analyst its last query, up to 30 rows and every problem at once. If nothing is found, each filter is tried alone first.
+- **Join rule, one exception:** the two claims tables may be joined only to count or list different members.
+- **A provider "in Texas"** is a provider located there, wherever its patients live (Han, 2026-12-25). `provider_state` is where the provider is, `state` is where the member lives. Code refuses the wrong one.
+- **Spending:** Han approved the full $10 on 2026-12-25. It stays the hard cap.
+- **"Within N days of"** means from the same day up to N days after it (Han, 2026-12-25).
+
 ## 3. Data model
 
 | Layer | Contents |

@@ -31,6 +31,7 @@ breakdowns:
   member: [payer_type, plan_type, age_band, sex, state, income_band, n_chronic_conditions]
   medical_claim: [claim_type, cpt_category, provider_specialty, network_status, pos_description]
   denial: [denial_code]
+  provider: [rendering_npi, provider_state]
   pharmacy_claim: [therapeutic_class, drug_name_generic, formulary_tier, pharmacy_type, specialty_rx_flag]
 
 metrics:
@@ -42,7 +43,7 @@ metrics:
     expression: >-
       100.0 * count(*) FILTER (WHERE claim_status = 'Denied')
       / nullif(count(*) FILTER (WHERE claim_status IN ('Paid', 'Denied', 'Adjusted')), 0)
-    breakdowns: [time, member, medical_claim]
+    breakdowns: [time, member, medical_claim, provider]
     caveats:
       - Pended claims are left out because they have no decision yet.
       - Counts claims, not dollars.
@@ -65,7 +66,7 @@ metrics:
     unit: dollars
     source: mart.fact_medical_claim
     expression: coalesce(sum(billed_amount) FILTER (WHERE claim_status = 'Denied'), 0)
-    breakdowns: [time, member, medical_claim, denial]
+    breakdowns: [time, member, medical_claim, denial, provider]
     caveats:
       - Billed amounts are higher than what the plan would have paid, so this is not money saved or lost.
 
@@ -75,19 +76,19 @@ metrics:
     unit: dollars
     source: mart.fact_medical_claim
     expression: coalesce(sum(paid_amount) FILTER (WHERE claim_status <> 'Pended'), 0)
-    breakdowns: [time, member, medical_claim]
+    breakdowns: [time, member, medical_claim, provider]
     caveats:
       - Pended claims are left out because they are not settled, although the data shows a paid amount on them.
 
   pharmacy_paid:
     name: Pharmacy paid
-    meaning: What the plan paid on pharmacy claims, after copay and DIR fees.
+    meaning: What the plan paid for prescriptions. Copays and DIR fees are already taken off.
     unit: dollars
     source: mart.fact_pharmacy_claim
     expression: coalesce(sum(plan_paid), 0)
     breakdowns: [time, member, pharmacy_claim]
     caveats:
-      - DIR fees are already taken off.
+      - Pharmacy cost is what the plan paid. Copays and DIR fees are already taken off.
 
   total_cost:
     name: Total cost of care
@@ -213,7 +214,7 @@ metrics:
     unit: claims
     source: mart.fact_medical_claim
     expression: count(*) FILTER (WHERE claim_status = 'Denied')
-    breakdowns: [time, member, medical_claim, denial]
+    breakdowns: [time, member, medical_claim, denial, provider]
     caveats:
       - Medical claims only. Pharmacy claims have no status in this data.
 
@@ -223,7 +224,7 @@ metrics:
     unit: claims
     source: mart.fact_medical_claim
     expression: count(*)
-    breakdowns: [time, member, medical_claim]
+    breakdowns: [time, member, medical_claim, provider]
     caveats:
       - Medical claims only, including denied claims and pended claims.
 
@@ -235,7 +236,7 @@ metrics:
     expression: >-
       sum(paid_amount) FILTER (WHERE claim_status <> 'Pended')
       / nullif(count(*) FILTER (WHERE claim_status <> 'Pended'), 0)
-    breakdowns: [time, member, medical_claim]
+    breakdowns: [time, member, medical_claim, provider]
     caveats:
       - Medical claims only. Pended claims are left out because they are not settled.
       - Denied claims are included and cost the plan $0.

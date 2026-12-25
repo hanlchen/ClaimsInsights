@@ -8,9 +8,11 @@ import yaml
 from pydantic import BaseModel, ConfigDict
 from sqlglot import exp
 
+from claims import data_catalog
 from claims.metrics import ROOT
 from claims.safety.database import Database
 from claims.safety.sql_guard import ALLOWED_VIEWS
+from claims.value_check import ValueCheck
 
 COLUMNS_FILE = ROOT / "config" / "columns.yml"
 YEARS = [2021, 2022, 2023]
@@ -19,12 +21,20 @@ PERIOD_QUESTION = ("Which period should I use: 2021, 2022, 2023, all three years
 
 # Where each grouping column lives.
 GROUP_SOURCES = {"member": "mart.dim_member", "medical_claim": "mart.fact_medical_claim",
-                 "denial": "mart.fact_medical_claim", "pharmacy_claim": "mart.fact_pharmacy_claim"}
+                 "denial": "mart.fact_medical_claim", "provider": "mart.fact_medical_claim", "pharmacy_claim": "mart.fact_pharmacy_claim"}
+
+PLACE = "|".join(["California", "Florida", "Georgia", "Illinois", "Michigan", "North Carolina", "New York", "Ohio", "Pennsylvania", "Texas",
+                  "(?-i:CA|FL|GA|IL|MI|NC|NY|OH|PA|TX)", "(?:each|every|which|what) state", "(?:by|per) state"])
+PLACES = re.compile(rf"\b(?:{PLACE})\b", re.I)
+WHO = r"(?:providers?|doctors?|physicians?|hospitals?|clinics?|facilit(?:y|ies)|\w+ologists?)"
+PROVIDER_IN_PLACE = re.compile(rf"\b{WHO}\s+(?:(?:located|based|practicing|that are|who are|is|are)\s+)*(?:in|from|by|per)\s+(?:{PLACE})\b"
+                               rf"|\b(?:{PLACE})(?:'s)?[ -](?:based )?{WHO}\b", re.I)
 
 # The only rules that can be a reason to decline. Anything else needs a column that does not exist.
 DATA_RULES = {
     "fraud": "fraud labels were assigned at random, so they can be counted but not explained, ranked or predicted",
     "prediction": "this app describes 2021 to 2023 and does not predict",
+    "no_cause": "the data shows how this number changed, not why. Only a change in cost can be split into its parts",
     "medical_conclusion": "diagnosis and procedure codes are unrelated in this made-up data, so no medical conclusions",
     "unreliable_field": "zip codes, plan IDs, authorization numbers and adherence scores are unreliable in this data and are hidden",
     "read_only": "this app only reads data and cannot change it",
@@ -50,6 +60,17 @@ FINDS_ONE = re.compile(r"\b(rx_claim_id|claim_id|rendering_npi|provider_npi|memb
 COUNTS = re.compile(r"\b(count|number of|how many|distinct|different|unique|average|percent)\b", re.I)
 
 
+CHANGES = {  # the "why" steps: name, and the metrics whose change is split (see why.py)
+    "why_medical_paid": ("Medical paid", ["medical_paid"]),
+    "why_pharmacy_paid": ("Pharmacy paid", ["pharmacy_paid"]),
+    "why_total_cost": ("Total cost of care", ["medical_paid", "pharmacy_paid"]),
+}
+WHY = re.compile(r"\b(why|caus\w+|explain\w*|drove|driv(e|es|en|ing)|contribut\w+)\b", re.I)
+
+
+FUTURE = re.compile(r"\b(will|predict\w*|forecast\w*|project(ed|ion)s?|expect\w*|next year|future|20(2[4-9]|[3-9]\d))\b", re.I)
+
+
 class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -64,7 +85,7 @@ class Part(Strict):
     """One part of the user's question, and the step that answers it. Step 0 means that nothing does."""
     part: str
     step: int
-    decline_reason: Literal["", "columns_missing", "data_rule"]
+    decline_reason: Literal["", "columns_missing", "not_in_data", "data_rule"]
     decline_detail: str
 
 
@@ -81,12 +102,13 @@ class Plan(Strict):
     filters: list[Filter]
     rank: Literal["", "highest", "lowest"]
     top: int
-    decline_reason: Literal["", "columns_missing", "data_rule"]
+    base_year: int
+    decline_reason: Literal["", "columns_missing", "not_in_data", "data_rule"]
     decline_detail: str
     parts: list[Part]
 
     def same_work(self, other: "Plan") -> bool:
-        keep = {"action", "metrics", "custom_request", "years", "group_by", "filters"}
+        keep = {"action", "metrics", "custom_request", "years", "group_by", "filters", "base_year"}
         return self.model_dump(include=keep) == other.model_dump(include=keep)
 
 
@@ -129,32 +151,37 @@ class Catalog:
         self.views = {v: {c: t for c, t, *_ in db.run(f"DESCRIBE mart.{v}").rows} for v in sorted(ALLOWED_VIEWS)}
         self.guide = yaml.safe_load(COLUMNS_FILE.read_text())
         self.all_columns = {c for columns in self.views.values() for c in columns}
+        self.data = data_catalog.load()
+        self.brands = data_catalog.drug_names(db)
+        self.check = ValueCheck(self.data, self.brands, db)
+        self.values_text = data_catalog.values_text(self.data, self.brands)
 
     def columns_for(self, metric: str) -> list[str]:
         kinds = self.metrics[metric]["breakdowns"]
         return ["year", "month"] + [c for c, k in self.kind.items() if k in kinds]
 
     def schema(self, types: bool = True, views: set[str] | None = None) -> str:
-        """Every column with its meaning, for all views or only the ones named."""
+        """Every column with its meaning, range and blanks, for all views or only the ones named."""
         lines = []
         for v, columns in self.views.items():
             if views is None or v in views:
                 lines.append(f"mart.{v}: {self.guide[v]['about']}")
-                lines += [f"  {c}{f' {t}' if types else ''}: {self.guide[v]['columns'][c]}"
+                about = self.data[v]
+                lines += [f"  {c}{f' {t}' if types else ''}: {self.guide[v]['columns'][c]}{data_catalog.notes(about['columns'][c], about['rows'])}"
                           for c, t in columns.items()]
         return "\n".join(lines)
 
     def describe(self) -> str:
-        lines = ["METRICS"]
+        # The groups of columns are named once, because most metrics share them.
+        kinds = {k: [c for c, kk in self.kind.items() if kk == k] for k in dict.fromkeys(self.kind.values())}
+        lines = ["COLUMNS A METRIC CAN BE SPLIT OR FILTERED BY (every metric also has year and month)"]
+        lines += [f"- {k} columns: {', '.join(columns)}" for k, columns in kinds.items()]
+        lines.append("\nMETRICS")
         for key, m in self.metrics.items():
             part = f" (part of {m['part_of']})" if "part_of" in m else ""
-            lines.append(f"- {key}{part}: {m['meaning']}\n    columns: {', '.join(self.columns_for(key))}")
-        lines.append("\nCOLUMNS AND THEIR VALUES\n- year\n- month")
-        for kind in GROUP_SOURCES:
-            for column in self.config["breakdowns"][kind]:
-                values = self.values[column]
-                shown = ", ".join(map(str, values)) if len(values) <= 40 else f"{len(values)} different values"
-                lines.append(f"- {column}: {shown}")
+            lines.append(f"- {key}{part}: {m['meaning']} [{', '.join(k for k in kinds if k in m['breakdowns'])}]")
+        lines += [f"- {key}: splits the change in {name.lower()} between two years into volume, mix and average cost" for key, (name, _) in CHANGES.items()]
+        lines.append("\nVALUES IN THE DATA (separated by |, write them exactly like this)\n" + self.values_text)
         lines.append("\nEVERY COLUMN IN THE DATA (for custom calculations)\n" + self.schema(types=False))
         return "\n".join(lines)
 
@@ -167,6 +194,8 @@ class Catalog:
         if set(plan.years) - set(YEARS):
             return "Only 2021, 2022 and 2023 exist."
         if plan.action == "run_step":
+            if set(plan.metrics) & CHANGES.keys():
+                return self._problem_with_why(plan)
             if not plan.metrics:
                 return "Choose at least one metric, or use custom_sql."
             for m in plan.metrics:
@@ -174,6 +203,9 @@ class Catalog:
                     return f"There is no metric called {m!r}. If the columns exist, use custom_sql."
             for column in plan.group_by + [f.column for f in plan.filters]:
                 for m in plan.metrics:
+                    if column in ("claim_id", "rx_claim_id", "member_id"):
+                        return (f"Metrics have no {column}. Use the action custom_sql for this step, with group_by [{column!r}], the same rank, "
+                                "top, years and filters, and the amount to rank by in custom_request.")
                     if column not in self.columns_for(m):
                         return (f"{m} cannot be grouped or filtered by {column!r}. Its columns are: "
                                 f"{', '.join(self.columns_for(m))}. If the data has the column, use custom_sql.")
@@ -199,6 +231,8 @@ class Catalog:
                 return "Put the period in years, not in filters."
             if not f.values:
                 return f"The filter on {f.column} has no values."
+            if f.op == "in" and (wrong := next(filter(None, (self.check.problem(f.column, v) for v in f.values)), None)):
+                return wrong
             values = self.values.get(f.column)
             if values is None:  # a column only custom calculations can use; the query itself will be checked
                 continue
@@ -210,12 +244,28 @@ class Catalog:
                     return f"{f.column} has no value {sorted(unknown)}."
         return None
 
+    def _problem_with_why(self, plan: Plan) -> str | None:
+        if len(plan.metrics) != 1:
+            return "A why_ metric is a step of its own."
+        if len(plan.years) != 2 or plan.base_year not in plan.years:
+            return "A why_ metric compares exactly two years. List both in years, and put the one compared against in base_year."
+        if plan.group_by:
+            return "A why_ metric has no group_by. It splits the change by itself."
+        for f in plan.filters:
+            if any(f.column not in self.columns_for(m) for m in CHANGES[plan.metrics[0]][1]):
+                return f"{plan.metrics[0]} cannot be filtered by {f.column!r}."
+        return None
+
     def not_what_was_asked(self, plan: Plan, question: str) -> str | None:
         """Stop the nearest metric from standing in for the amount the user named, such as all member cost for copays."""
         if plan.action != "run_step":
             return None
         if "member_months" in plan.metrics and not re.search(r"\bmonths?\b", question, re.I):
             return "Member months are not a number of members. Use custom_sql to count different members."
+        if set(plan.metrics) & CHANGES.keys():
+            return None
+        if re.search(r"\bhighest claims\b", question, re.I) and plan.metrics == ["claim_count"]:
+            return "Highest claims means the most dollars paid (medical_paid), not the most claims."
         money = all(self.metrics[m]["unit"].startswith("dollars") for m in plan.metrics)
         if money and HOW_OFTEN.search(question) and not MONEY_WORDS.search(question):
             return f"The question is about how often or how many, and {', '.join(plan.metrics)} is an amount of money. Count instead."
@@ -225,6 +275,18 @@ class Catalog:
         if "medical_member_cost" in plan.metrics and 0 < len(parts) < 3 and not whole:
             return (f"The user asked about {' and '.join(parts)}, and medical_member_cost is not that amount. "
                     "Use custom_sql with the right column.")
+        return None
+
+    def wrong_state(self, plan: Plan, question: str) -> str | None:
+        """House rule (Han, 2026-12-25): a provider "in Texas" is a provider located there, wherever its patients live."""
+        columns = {f.column for f in plan.filters} | set(plan.group_by)
+        if plan.action not in ("run_step", "custom_sql") or "state" not in columns or "provider_state" in columns:
+            return None
+        about = f"{plan.custom_request} {plan.reason}" if len(PLACES.findall(question)) > 1 else question
+        located = PROVIDER_IN_PLACE.search(about)
+        ranks_providers = "rendering_npi" in plan.group_by and not re.search(r"\b(members?|patients?|residents?|people|liv(e|es|ing))\b", question, re.I)
+        if located or ranks_providers:
+            return "state is where the member lives. The question is about where the provider is, so use provider_state instead."
         return None
 
     @staticmethod
@@ -248,7 +310,8 @@ class Catalog:
             rate = m["unit"] == "percent" or " per " in m["unit"]
             if rate and m["name"].lower() in plan.custom_request.lower() and set(used) <= set(self.columns_for(key)):
                 return (f"{key} is a listed metric, so use run_step for it. A custom_sql step works out one measure only. "
-                        "If the question also needs another measure, that is a separate step.")
+                        "If the question also needs another measure, that is a separate step. "
+                        "If it is for a group these columns cannot pick, such as members who also had something else, choose custom_sql again.")
         return None
 
     def formula_text(self, metric: str) -> str:
@@ -261,6 +324,12 @@ class Catalog:
         detail = plan.decline_detail.strip()
         if plan.decline_reason == "data_rule":
             return None if detail in DATA_RULES else f"decline_detail must be one of: {', '.join(DATA_RULES)}."
+        if plan.decline_reason == "not_in_data":
+            if not detail:
+                return "In decline_detail, name the value the user asked about that is not in the data."
+            if there := self.check.in_data(detail):
+                return f"The data does have {there}. Use it."
+            return None
         try_custom = ("A missing metric is not a reason to decline. Use a part of a rate, or custom_sql with the "
                       "columns that exist.")
         if plan.decline_reason != "columns_missing" or not detail:

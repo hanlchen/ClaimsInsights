@@ -16,11 +16,11 @@ CREATE VIEW mart.dim_denial_code AS
 SELECT denial_code, denial_reason FROM clean.denial_codes;
 
 CREATE VIEW mart.fact_medical_claim AS
-SELECT claim_id, member_id, claim_type, claim_status,
+SELECT c.claim_id, c.member_id, c.claim_type, c.claim_status,
        service_date_from, service_date_to, adjudication_date,
        year(service_date_from)::INTEGER AS service_year,
        date_trunc('month', service_date_from)::DATE AS service_month,
-       rendering_npi, provider_specialty, network_status,
+       c.rendering_npi, c.provider_specialty, p.state AS provider_state, c.network_status,
        primary_icd10_cm, dx2, cpt_code, cpt_category, drg_code, mdc_code, revenue_code,
        place_of_service, pos_description, service_units, length_of_stay,
        billed_amount, allowed_amount, paid_amount,
@@ -29,7 +29,8 @@ SELECT claim_id, member_id, claim_type, claim_status,
        auth_required_flag, er_flag, preventive_flag, elective_flag, high_cost_flag, readmission_flag_30d,
        fraud_label,
        dq_member_cost_above_allowed, dq_paid_plus_member_not_allowed, dq_adjudicated_before_service_end
-FROM clean.medical_claims;
+FROM clean.medical_claims c
+LEFT JOIN clean.providers p ON p.provider_npi = c.rendering_npi;  -- one row per provider, so no claim is repeated
 
 CREATE VIEW mart.fact_pharmacy_claim AS
 SELECT rx_claim_id, member_id, fill_date, paid_date, end_date AS supply_end_date,

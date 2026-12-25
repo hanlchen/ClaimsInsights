@@ -24,6 +24,9 @@ class Fact:
     text: str
     direction: int = 0  # +1 up, -1 down, for changes
     groups: tuple[str, ...] = ()  # the groups this number belongs to, without the period
+    covers: tuple[str, ...] | None = None  # the columns its step was split or filtered by. None: not known, as for custom SQL
+    measure: str = ""  # the name of what it measures, so that two measures are not swapped
+    say: str = ""  # a ready sentence with this fact, for the plain answer that code writes
 
 
 def show(value: float | None, unit: str) -> str:
@@ -32,11 +35,11 @@ def show(value: float | None, unit: str) -> str:
     if unit == "percent":
         return f"{value:.2f}%"
     if unit.startswith("dollars"):
-        return f"${value:,.2f}" if abs(value) < 10_000 else f"${value:,.0f}"
+        return ("-" if value < 0 else "") + (f"${abs(value):,.2f}" if abs(value) < 10_000 else f"${abs(value):,.0f}")
     if "per 1,000" in unit or unit == "days":
         return f"{value:,.1f}"
     if unit in ("number", "claims per member per year"):
-        return f"{value:,.2f}"
+        return f"{value:,.0f}" if unit == "number" and value == int(value) else f"{value:,.2f}"
     return f"{value:,.0f}"
 
 
@@ -45,6 +48,7 @@ class Scope:
     """What the written answer may mention: every period and filter used by the steps behind it."""
     years: list[int]
     filters: list[Filter]
+    named: tuple[tuple[str, str], ...] = ()  # column and value, for each group the user named, such as inpatient claims
     phrases: tuple[str, ...] = ()  # such as "top 3", when the user asked for it
 
 
@@ -65,10 +69,10 @@ def build(measures: list[Measure], group_by: list[str], rows: list[tuple], sizes
 
     timed = [i for i, g in enumerate(group_by) if g in ("year", "month")]
 
-    def add(meaning, text, direction=0, key=()):
+    def add(meaning, text, direction=0, key=(), measure=""):
         if len(facts) < most:
             facts.append(Fact(f"F{first + len(facts)}", meaning + (f" ({about})" if about else ""), text, direction,
-                              tuple(group_label(k) for k in key) + must_name))
+                              tuple(group_label(k) for k in key) + must_name, measure=measure or m.name))
 
     def groups(key):
         return tuple(k for i, k in enumerate(key) if i not in timed)
@@ -105,9 +109,110 @@ def build(measures: list[Measure], group_by: list[str], rows: list[tuple], sizes
         if m.key == "denial_rate":
             for key in values:
                 if s := sizes.get(tuple(group_label(k) for k in key)):
-                    add(f"Number of denied claims, {label(key)}", f"{s.denied:,}", 0, groups(key))
-                    add(f"Number of decided claims, {label(key)}", f"{s.claims:,}", 0, groups(key))
+                    add(f"Number of denied claims, {label(key)}", f"{s.denied:,}", 0, groups(key), "Denied claims")
+                    add(f"Number of decided claims, {label(key)}", f"{s.claims:,}", 0, groups(key), "Decided claims")
     return facts
+
+
+def plain_answer(steps: list[tuple[list[Fact], str, str, dict]]) -> str:
+    """The answer in code's own plain words. Each step gives its facts, the name of its measure, its rank and who its providers are.
+    It goes through the same check as the Writer's text."""
+    said = []
+    for facts, name, rank, who in steps:
+        ready = [f.say for f in facts if f.say]
+        rows = [f for f in facts if not f.say and f.direction == 0 and not f.meaning.startswith("Provider ")][:3]
+        for i, f in enumerate(rows):
+            if any("LARGEST CONTRIBUTOR" in x.meaning for x in facts):
+                break
+            if rank and f.groups:
+                p = who.get(f.groups[0])
+                label = ", for ".join([f"Provider {p.npi} ({p.specialty}, {p.state})" if p else f.groups[0], *f.groups[1:]])
+                said.append(f"{label} had the {rank} {name.lower()}, at [{f.id}]." if i == 0 else f"{label} was next, at [{f.id}].")
+            else:
+                said.append(f"{f.meaning}: [{f.id}].")
+        said += ready
+    return " ".join(said)
+
+
+def gap_facts(measure: Measure, rows: list[tuple], n: int, rank: str, first: int) -> list[Fact]:
+    """For a ranking: how far the first is from the second."""
+    if not rank or n != 1 or len(rows) < 2 or not rows[1][n]:
+        return []
+    (a, x), (b, y) = [(group_label(r[0]), float(r[n])) for r in rows[:2]]
+    way, word = ((x > y) - (x < y), "higher" if x > y else "lower")
+    shown = show(abs(x - y), measure.unit)
+    shown = shown.rstrip("%") + " percentage points" if measure.unit == "percent" else shown
+    found = [Fact(f"F{first}", f"{measure.name}: {a} is {word} than {b} by", shown, way, (a, b))]
+    found[0].say = f"{a} was [{found[0].id}] {word} than {b}."
+    if measure.unit != "percent":
+        found.append(Fact(f"F{first + 1}", f"{measure.name}: {a} is {word} than {b} by, as a percent", f"{abs(100 * (x / y - 1)):.1f}%", way, (a, b)))
+    return found
+
+
+def provider_facts(everyone: dict, shown: list[str], first: int, most: int = 5) -> list[Fact]:
+    """Each provider against its own specialty, and who has the most claims."""
+    found: list[Fact] = []
+
+    def add(npi, meaning, text):
+        p = everyone[npi]
+        found.append(Fact(f"F{first + len(found)}", f"Provider {npi} ({p.specialty}, {p.state}): {meaning}", text, 0, (npi,)))
+
+    for npi in [x for x in shown if x in everyone][:most]:
+        p = everyone[npi]
+        add(npi, "medical claims, pended left out", f"{p.claims:,}")
+        add(npi, "cost per claim", show(p.cost_per_claim, "dollars"))
+        cost = found[-1]
+        if p.specialty_providers > 1:
+            add(npi, f"average cost per claim of all {p.specialty} providers", show(p.specialty_cost_per_claim, "dollars"))
+            found[-1].say = f"Provider {npi} averaged [{cost.id}] per claim, against [{found[-1].id}] for all {p.specialty} providers."
+            add(npi, "by dollars paid, ranked", f"{'first' if p.specialty_rank == 1 else f'number {p.specialty_rank}'} of {p.specialty_providers} {p.specialty} providers")
+    if shown:
+        lead = [p for p in everyone.values() if p.claims_rank == 1]
+        for p in lead[:2]:
+            add(p.npi, "HAS THE MOST CLAIMS of the providers covered" + (", tied" if len(lead) > 1 else ""), f"{p.claims:,}")
+            found[-1].say = f"Provider {p.npi} ({p.specialty}, {p.state}) had the most claims, with [{found[-1].id}]."
+    return found
+
+
+def why_facts(splits: list, name: str, base: int, year: int, first: int) -> list[Fact]:
+    """The change, what contributed to it, and the groups that changed most. The largest contributor comes first."""
+    found: list[Fact] = []
+
+    def add(meaning, value, groups):
+        way = (value > 0) - (value < 0)
+        found.append(Fact(f"F{first + len(found)}", f"{meaning}: {year} was {'higher' if way > 0 else 'lower'} than {base} by",
+                          show(abs(value), "dollars"), way, groups))
+
+    total = sum(s.new - s.old for s in splits)
+    every = [(s, k, v) for s in splits for k, v in s.amounts.items()]
+    several = len(splits) > 1
+    top = max((x for x in every if x[2] * total > 0), key=lambda x: abs(x[2]), default=None)
+    if top:
+        add(f"LARGEST CONTRIBUTOR to the change, {top[0].part} {top[1]} ({WHAT[top[0].part][top[1]]})", top[2],
+            (top[1], *([top[0].part] if several else [])))
+    add(f"{name}, whole change", total, ())
+    if total:
+        way = "higher" if total > 0 else "lower"
+        found[-1].say = f"{name} was [{found[-1].id}] {way} in {year} than in {base}."
+        if top:
+            part = f"{top[0].part} {top[1]}"
+            found[-1].say += f" The largest contributor was {part} ({WHAT[top[0].part][top[1]]}), which made it [{found[0].id}] {way}."
+    for s in splits:
+        if several:
+            add(f"{s.part.capitalize()} paid, whole change", s.new - s.old, (s.part,))
+        for k, v in s.amounts.items():
+            if top is None or (s, k) != top[:2]:
+                add(f"Contribution of {s.part} {k} ({WHAT[s.part][k]})", v, (k, *([s.part] if several else [])))
+        for g, v in s.groups[:2]:
+            add(f"{s.part.capitalize()} paid for {g}, whole change", v, (g,))
+    return found
+
+
+WHAT = {
+    "medical": {"volume": "number of claims", "mix": "share of claims in costlier claim types", "average cost": "average cost per claim within each claim type"},
+    "pharmacy": {"volume": "number of prescriptions", "mix": "share of prescriptions in costlier drug classes",
+                 "average cost": "average cost per prescription within each drug class"},
+}
 
 
 def p_value(groups: list[tuple[int, int]]) -> float:
@@ -134,7 +239,9 @@ def notes(catalog: Catalog, measures: list[Measure], group_by: list[str], sizes:
     if tiny:
         limit = f"under {small['min_claims']} claims or {small['min_members']} members"
         totals = all(m.unit in ("dollars", "claims") for m in measures)
-        found.append((f"Small groups, so treat them with care ({limit}): " if totals else f"Too small to rank ({limit}): ")
+        alone = tiny == ["this result"]
+        found.append((f"Based on few cases, so treat it with care ({limit}): " if alone else
+                      f"Small groups, so treat them with care ({limit}): " if totals else f"Too small to rank ({limit}): ")
                      + ("; ".join(sorted(tiny)) if len(tiny) <= 8 else f"{len(tiny)} groups") + ".")
     if any(m.key == "denial_rate" for m in measures) and len(sizes) > 1:
         at = group_by.index("year") if "year" in group_by and len(group_by) > 1 else None
@@ -151,24 +258,29 @@ def notes(catalog: Catalog, measures: list[Measure], group_by: list[str], sizes:
     return found
 
 
-CAUSAL = re.compile(r"\b(caus\w+|because|due to|driven by|led to|result(ed|s)? (of|in|from)|thanks to)\b", re.I)
+CAUSAL = re.compile(r"\b(caus\w+|because|due to|drove|driv(?:es|ing|en)|led to|result(ed|s)? (of|in|from)|thanks to)\b", re.I)
 NUMBER_WORDS = re.compile(
     r"\b(two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|dozen|twenty|thirty|forty|fifty|hundred|thousand|"
     r"million|billion|half|halved|third|quarter|twice|double\w*|triple\w*)\b", re.I)
-UP = re.compile(r"\b(up|more|rose|rise|risen|increas\w+|grew|grow\w*|higher|climb\w*)\b", re.I)
-DOWN = re.compile(r"\b(down|less|fewer|fell|fall\w*|decreas\w+|declin\w+|drop\w*|lower|shr[aiu]nk\w*|reduc\w+)\b", re.I)
+UP = re.compile(r"\b(up|add(ed|ing|s)?|more|rose|rise|risen|increas\w+|grew|grow\w*|higher|climb\w*)\b", re.I)
+DOWN = re.compile(r"\b(down|offset\w*|partly|less|fewer|fell|fall\w*|decreas\w+|declin\w+|drop\w*|lower|shr[aiu]nk\w*|reduc\w+)\b", re.I)
 
 
 # Words that can come right before a number at the end of a sentence.
 BEFORE_A_NUMBER = set("was were is are be by to of at with had has from and or only just about than paid cost averaged "
                       "averaging reached reaching totaled totaling for exactly nearly versus vs between rose fell up down "
-                      "increased decreased dropped".split())
+                      "increased decreased dropped contributed contributing contributes added adding offset saving".split())
 
 
 def link(text: str, facts: list[Fact]) -> str:
     """Replace typed numbers that are exactly a fact's text with that fact's ID."""
     known = {f.id: f.text for f in facts}
     done = []
+    # A small count written as a word, such as "Six members", when exactly one fact has that number.
+    for word, n in zip("two three four five six seven eight nine ten eleven twelve".split(), range(2, 13)):
+        same = [f for f in facts if f.text == str(n)]
+        if len(same) == 1 and f"[{same[0].id}]" not in text:
+            text = re.sub(rf"\b{word}\b(?! (?:days?|years?|weeks?|months?)\b)", f"[{same[0].id}]", text, count=1, flags=re.I)
     text = re.sub(r"\[(F\d+(?:\s*,\s*F\d+)+)\]", lambda m: " ".join(f"[{x.strip()}]" for x in m[1].split(",")), text)
     for sentence in re.split(r"(?<=[.!?])\s+", text):
         for f in sorted(facts, key=lambda f: len(f.text), reverse=True):
@@ -188,11 +300,15 @@ def link(text: str, facts: list[Fact]) -> str:
 
 # Other ways to write a group's name.
 ALSO_CALLED = {
-    "CA": "California", "FL": "Florida", "GA": "Georgia", "IL": "Illinois", "MI": "Michigan", "NC": "North Carolina",
-    "NY": "New York", "OH": "Ohio", "PA": "Pennsylvania", "TX": "Texas",
+    "CA": "California|Californians?", "FL": "Florida|Floridians?", "GA": "Georgia", "IL": "Illinois", "MI": "Michigan", "NC": "North Carolina",
+    "NY": "New York|New Yorkers?", "OH": "Ohio", "PA": "Pennsylvania", "TX": "Texas|Texans?",
     "F": "female|females|women|woman", "M": "male|males|men|man",
     "In-Network": "in network", "Out-of-Network": "out of network",
     "Institutional-IP": "inpatient", "Institutional-OP": "outpatient",
+    "volume": "number of claims|number of prescriptions|(?:more|fewer) (?:medical |pharmacy )?(?:claims|prescriptions)(?! (?:in|for) )",
+    "mix": "costlier|cheaper|(?:more|less) expensive|expensive drug classes|shift(?:ed)?",
+    "average cost": "average (?:medical |pharmacy )?costs?|cost per (?:claim|prescription)|averages?",
+    "medical": "medical care", "pharmacy": "prescriptions?|drugs?",
 }
 
 
@@ -202,13 +318,47 @@ def names_group(sentence: str, group: str) -> bool:
     return any(w and re.search(rf"(?<!\w)(?:{w})(?!\w)", sentence, flags if w != ways[2] else re.I) for w in ways)
 
 
-def problem_with(text: str, facts: list[Fact], plan: Scope, labels: list[str], need_fact: bool = True) -> str | None:
-    """Why this text may not be shown, or None."""
+# Values that are also ordinary words. They count as named only in this form, so "specialty drugs" is not read as specialty pharmacies.
+ONLY_AS = {("pharmacy_type", "Specialty"): r"specialty pharmac\w+", ("pharmacy_type", "Retail"): r"retail pharmac\w+|at retail",
+           ("pos_description", "Home"): r"at home|home visits?", ("pos_description", "Office"): r"office visits?|in (?:an |the )?offices?",
+           ("cpt_category", "Medicine"): r"medicine (?:claims|procedures|category)", ("provider_type", "Specialist"): r"specialists?"}
+
+
+def named_groups(catalog: Catalog, text: str) -> list[tuple[str, str]]:
+    """The groups a text names, such as Texas or inpatient, as column and value."""
+    # A state is returned once, as "state". Whether it means the member's or the provider's is decided in Catalog.wrong_state.
+    return [(c, v) for c, values in catalog.values.items() if c != "provider_state" for v in values
+            if isinstance(v, str) and not v.isdigit()
+            and (re.search(rf"\b(?:{ONLY_AS[c, v]})\b", text, re.I) if (c, v) in ONLY_AS else names_group(text, v))]
+
+
+def _swapped(sentence: str, facts: list[Fact]) -> list[str]:
+    """Numbers told as another measure, as in "416 decided claims" when 416 were denied. Each number is matched with the
+    words right after it, or else the last measure named before it. Only words that belong to one measure count."""
+    words = {n: set(re.findall(r"[a-z]+", n.lower())) - {"of", "per", "the", "a", "number"} for n in {f.measure for f in facts if f.measure}}
+    own = {n: w - set().union(*(v for k, v in words.items() if k != n)) for n, w in words.items()}
+    known, found = {f.id: f for f in facts}, []
+    marks = list(re.finditer(r"\[(F\d+)\]", sentence))
+    for i, mark in enumerate(marks):
+        name = known[mark[1]].measure
+        if not own.get(name):
+            continue
+        after = sentence[mark.end():marks[i + 1].start() if i + 1 < len(marks) else None]
+        after = re.findall(r"[a-z]+", re.split(r"[.,;:()]|\band\b|\bout of\b", after)[0].lower())[:3]
+        before = re.findall(r"[a-z]+", sentence[marks[i - 1].end() if i else 0:mark.start()].lower())
+        told = next((n for w in after for n in own if w in own[n]), None) or next((n for w in reversed(before) for n in own if w in own[n]), None)
+        if told and told != name:
+            found.append(f"{mark[1]} is {name!r}, not {told!r}.")
+    return found
+
+
+def problems_with(text: str, facts: list[Fact], plan: Scope, labels: list[str], need_fact: bool = True) -> list[str]:
+    """Every reason this text may not be shown, so that one rewrite can fix them all."""
     known = {f.id: f for f in facts}
     used = re.findall(r"\[(F\d+)\]", text)
-    for u in used:
-        if u not in known:
-            return f"There is no fact {u}."
+    if missing := [u for u in used if u not in known]:
+        return [f"There is no fact {u}." for u in dict.fromkeys(missing)]
+    found = []
     rest = re.sub(r"\[F\d+\]", " ", text)
     # Allowed outside facts: years in the plan, the rate names, and group names that contain digits.
     allowed = [str(y) for y in plan.years] + ["1,000 members"]
@@ -222,24 +372,39 @@ def problem_with(text: str, facts: list[Fact], plan: Scope, labels: list[str], n
             allowed += [f"at least {v}", f"{v} or more", f"{v}+"] if flt.op == "at_least" else [f"at most {v}", f"{v} or fewer"]
     for a in sorted(allowed, key=len, reverse=True):
         rest = re.sub(rf"(?<![\w$.,]){re.escape(a)}(?![\d%]|[.,]\d)", " ", rest)
-    stray = re.search(r"\S*\d\S*", rest) or NUMBER_WORDS.search(rest)
-    if stray:
-        return f"Do not type the number {stray.group(0)!r}. Use a fact like [F1], or leave it out."
+    if stray := re.search(r"\S*\d\S*", rest) or NUMBER_WORDS.search(rest):
+        found.append(f"Do not type the number {stray.group(0)!r}. Use a fact like [F1], or leave it out.")
     if need_fact and not used:
-        return "The answer field itself must give the main number, written like [F1]."
-    if CAUSAL.search(rest):
-        return f"Do not say or suggest a cause ({CAUSAL.search(rest).group(0)!r})."
+        found.append("The answer field itself must give the main number, written like [F1].")
+    if cause := CAUSAL.search(rest):
+        found.append(f"Do not say or suggest a cause ({cause.group(0)!r}). Only say how the numbers changed, and use 'contributed' only where a fact does.")
+    last_provider = ""
     for sentence in re.split(r"(?<=[.!?])\s+", text):
+        # "This provider" is clear when the sentence itself names none and the one before it named exactly one.
+        here = set(re.findall(r"\b\d{10}\b", sentence))
+        meant = last_provider if not here and re.search(r"\bthis provider\b", sentence, re.I) else ""
+        last_provider = here.pop() if len(here) == 1 else meant
         for u in re.findall(r"\[(F\d+)\]", sentence):
             for group in known[u].groups:
-                if not names_group(sentence, group):
-                    return f"{u} is the number for {group!r}. Name {group!r} in the same sentence, or use another fact."
+                if group != meant and not names_group(sentence, group):
+                    found.append(f"{u} is the number for {group!r}. Name {group!r} in the same sentence, or use another fact.")
+        found += _swapped(sentence, facts)
+        # A number for all claims must not be told as the number for inpatient claims.
+        for column, value in plan.named:
+            wide = [u for u in re.findall(r"\[(F\d+)\]", sentence) if known[u].covers is not None and column not in known[u].covers]
+            if wide and names_group(sentence, value):
+                found.append(f"{wide[0]} covers every {column.replace('_', ' ')}, not only {value!r}. Do not name {value!r} in that sentence.")
         ways = {known[u].direction for u in re.findall(r"\[(F\d+)\]", sentence)} - {0}
         if ways == {1} and not UP.search(sentence):
-            return "Say that the increase is an increase, for example 'rose by [F5]'."
+            found.append("Say that the increase is an increase, for example 'rose by [F5]'.")
         if ways == {-1} and not DOWN.search(sentence):
-            return "Say that the decrease is a decrease, for example 'fell by [F5]'."
-    return None
+            found.append("Say that the decrease is a decrease, for example 'fell by [F5]'.")
+    return list(dict.fromkeys(found))
+
+
+def problem_with(text: str, facts: list[Fact], plan: Scope, labels: list[str], need_fact: bool = True) -> str | None:
+    """Why this text may not be shown, or None."""
+    return next(iter(problems_with(text, facts, plan, labels, need_fact)), None)
 
 
 def fill(text: str, facts: list[Fact]) -> str:

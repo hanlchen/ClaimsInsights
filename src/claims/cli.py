@@ -15,7 +15,8 @@ def table(columns: list[str], rows: list[list[str]]) -> str:
 
 def how(step: dict) -> str:
     lines = [f"Route: {step['route']}"] + step["definitions"]
-    lines += [f"Claims used: {step['claims_used']:,}"] if step["claims_used"] else []
+    both = "fact_medical_claim" in step["sql"] and "fact_pharmacy_claim" in step["sql"]
+    lines += [f"Claims used: {step['claims_used']:,}{' (medical claims and prescriptions)' if both else ''}"] if step["claims_used"] else []
     lines += [f"Checks: {'; '.join(f'{k}: {v}' for k, v in step['checks'].items())}"] if step["checks"] else []
     return "\n".join(lines + [f"SQL: {step['sql']}"])
 
@@ -26,7 +27,8 @@ def render(a: Answer) -> str:
     out = []
     if custom:
         where = f" in step {' and '.join(map(str, custom))}" if many else ""
-        out.append(f"CUSTOM CALCULATION{where} (no approved definition)")
+        free = [i for i in custom if not a.steps[i - 1]["checks"].get("claim statuses", "").startswith("as the approved")]
+        out.append(f"CUSTOM CALCULATION{where} ({'no approved definition' if free else 'approved definition, for a group you chose'})")
     out += [a.text] + a.unanswered
     if a.points:
         out.append("\n".join(f"- {p}" for p in a.points))
