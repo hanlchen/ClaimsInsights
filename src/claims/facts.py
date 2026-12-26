@@ -164,8 +164,8 @@ def plain_answer(steps: list[tuple[list[Fact], str, str, dict]]) -> str:
 
 
 def gap_facts(measure: Measure, rows: list[tuple], n: int, rank: str, first: int) -> list[Fact]:
-    """For a ranking: how far the first is from the second."""
-    if not rank or n != 1 or len(rows) < 2 or not rows[1][n]:
+    """For a ranking, or when just two groups are compared: how far the first is from the second."""
+    if (not rank and len(rows) != 2) or n != 1 or len(rows) < 2 or not rows[1][n]:
         return []
     (a, x), (b, y) = [(group_label(r[0]), float(r[n])) for r in rows[:2]]
     way, word = ((x > y) - (x < y), "higher" if x > y else "lower")
@@ -466,7 +466,7 @@ def problems_with(text: str, facts: list[Fact], plan: Scope, labels: list[str], 
         found += _swapped(sentence, facts) + _not_the_most(sentence, facts)
         # A number for all claims must not be told as the number for inpatient claims.
         for column, value in plan.named:
-            wide = [u for u in re.findall(r"\[(F\d+)\]", sentence) if known[u].covers is not None and column not in known[u].covers]
+            wide = [u for u in re.findall(r"\[(F\d+)\]", sentence) if known[u].covers is not None and not {column, value} & set(known[u].covers)]
             if wide and names_group(sentence, value):
                 found.append(f"{wide[0]} covers every {column.replace('_', ' ')}, not only {value!r}. Do not name {value!r} in that sentence.")
         ways = {known[u].direction for u in re.findall(r"\[(F\d+)\]", sentence)} - {0}

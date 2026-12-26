@@ -22,7 +22,7 @@ from claims.build_sql import grouped, metric_sql  # noqa: E402
 from claims.ledger import LedgerError, OverBudget  # noqa: E402
 from claims.lineage import CannotTrace, claims_behind  # noqa: E402
 from claims.follow_up import Before, Restated  # noqa: E402
-from claims.plan import CHANGES, DATA_RULES, FUTURE, MONEY_WORDS, PERIOD_QUESTION, WHY, Catalog, Part, Plan, Strict  # noqa: E402
+from claims.plan import CHANGES, DATA_RULES, FUTURE, JUDGMENT, MONEY_WORDS, PERIOD_QUESTION, WHY, YEARS, Catalog, Part, Plan, Strict  # noqa: E402
 from claims.safety.database import Database, QueryFailed, Result  # noqa: E402
 from claims.safety.sql_guard import UnsafeSQL, check, without_spare_bracket, views_used, without_order  # noqa: E402
 
@@ -336,6 +336,9 @@ class Assistant:
         show_change_first = tries == 1 and plan.action == "decline" and not steps and WHY.search(question) and not FUTURE.search(question) \
             and (plan.decline_detail in ("no_cause", "prediction") or plan.decline_reason != "data_rule")
         named_value = plan.decline_reason == "not_in_data" and plan.decline_detail and plan.decline_detail.lower() in question.lower()
+        if plan.action == "decline" and not steps and "(You asked:" not in question and JUDGMENT.fullmatch(plan.decline_detail.strip()):
+            return {**update, "status": "clarify", "message": f"What do you mean by {plan.decline_detail.strip()!r}? For example, the lowest cost, "
+                                                              f"the lowest denial rate or the most claims? {PERIOD_QUESTION}"}
         if show_change_first and not named_value:
             return refuse("Show how the number changed first: run a step for the measure the user named, by year. Then finish, with step 0, data_rule and no_cause "
                           "for the part that asks why.")
@@ -437,6 +440,12 @@ class Assistant:
     def _tidy(self, plan: Plan, steps: list[Step], question: str = ""):
         if plan.action == "run_step":  # a reason is the same thing as its code, one for one
             plan.group_by = ["denial_code" if c == "denial_reason" else c for c in plan.group_by]
+            plan.filters = [f for f in plan.filters if not self.catalog.needless_filter(plan, f)]
+        if set(plan.metrics) & CHANGES.keys():
+            if len(set(plan.years)) == 1 and plan.base_year in YEARS:
+                plan.years = sorted({*plan.years, plan.base_year})  # both years were named, one of them only as the base
+            if len(set(plan.years)) == 2 and plan.base_year not in plan.years:
+                plan.base_year = min(plan.years)
         if set(plan.metrics) & CHANGES.keys() and len(plan.years) == 2 and (found := self._year_asked_about(steps, question)) in plan.years:
             plan.base_year = next(y for y in plan.years if y != found)  # explain the year asked about, against the other one
         if plan.group_by == ["year"]:
@@ -496,7 +505,8 @@ class Assistant:
                     return f"{p.part!r} has no step. Run a step for it. {problem}"
         for p in plan.parts:
             for column, value in F.named_groups(self.catalog, p.part) if p.step else []:
-                if not self._covers(done[p.step], column):
+                if not self._covers(done[p.step], column) and not (
+                        done[p.step].plan.metrics and all(value in self.catalog.covers_by_itself(m) for m in done[p.step].plan.metrics)):
                     return (f"{p.part!r} is about {value!r}, but step {p.step} covers every {column.replace('_', ' ')}. "
                             f"Run it again with a filter on {column}.")
         used = [done[p.step].sql for p in plan.parts if p.step]
@@ -714,7 +724,8 @@ class Assistant:
             values = [None if r[-1] is None else float(r[-1]) for r in result.rows]
         except (TypeError, ValueError):
             raise checks.CheckFailed("value must be a number.") from None
-        known = " ".join([question, *(v for f in plan.filters for v in f.values), *map(str, plan.years)])
+        known = " ".join([question, *(v for f in plan.filters for v in f.values), *map(str, plan.years), str(plan.top)])
+        known += "".join(f" {n}" for n, word in enumerate(COUNT_WORDS.split("|"), 2) if re.search(rf"\b{word}\b", question, re.I))
         if not reply.name.strip() or set(re.findall(r"\d+", reply.name)) - set(re.findall(r"\d+", known)):
             raise checks.CheckFailed("name must be a few plain words, with no number that is not in the question.")
         if reply.unit == "number" and checks.is_dollars(sql):
@@ -801,7 +812,8 @@ class Assistant:
             if x.plan.action != "custom_sql":
                 for f in facts[start:]:
                     f.covers = (*x.plan.group_by, *(f.column for f in x.plan.filters), *(["claim_type", "therapeutic_class"] if x.is_why else []),
-                                *(["provider_specialty", "state"] if x.providers else []))
+                                *(["provider_specialty", "state"] if x.providers else []),
+                                *set.intersection(*(self.catalog.covers_by_itself(m) for m in x.plan.metrics)))
                     if providers.STATE in f.covers:
                         f.covers += ("state",)
         return facts

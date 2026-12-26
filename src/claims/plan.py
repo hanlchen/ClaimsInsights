@@ -72,6 +72,11 @@ CHANGES = {  # the "why" steps: name, and the metrics whose change is split (see
 WHY = re.compile(r"\b(why|caus\w+|explain\w*|drove|driv(e|es|en|ing)|contribut\w+)\b", re.I)
 
 
+# Words for an opinion. No column measures them, so the user has to say what they mean.
+JUDGMENT = re.compile(r"(?:the )?(?:best|worst|better|worse|good|bad|great|poor|top[- ]performing|performance|performs?|quality|efficient|efficiency|"
+                      r"inefficient|effective|problematic|concerning|important|value)(?: (?:plans?|providers?|states?|members?|payers?|specialt(?:y|ies)|drugs?|one))?", re.I)
+
+
 FUTURE = re.compile(r"\b(will|predict\w*|forecast\w*|project(ed|ion)s?|expect\w*|next year|future|20(2[4-9]|[3-9]\d))\b", re.I)
 
 
@@ -189,6 +194,22 @@ class Catalog:
         lines.append("\nEVERY COLUMN IN THE DATA (for custom calculations)\n" + self.schema(types=False))
         return "\n".join(lines)
 
+    def covers_by_itself(self, metric: str) -> set[str]:
+        """Values a metric is about without a filter, such as Emergency Room for ER visits. Read from its approved meaning."""
+        from claims import facts
+        if metric not in self.metrics:
+            return set()
+        m = self.metrics[metric]
+        found = {v for _, v in facts.named_groups(self, f"{m['name']}. {m['meaning']}")}
+        return found | (self.covers_by_itself(m["numerator"]) if "numerator" in m else set())
+
+    def needless_filter(self, plan: Plan, f: Filter) -> bool:
+        """A filter that repeats what every metric in the step already does, such as status Denied for denied claims."""
+        if plan.action != "run_step" or f.op != "in" or len(f.values) != 1 or not plan.metrics or not set(plan.metrics) <= self.metrics.keys():
+            return False
+        return all(f.column not in self.columns_for(m) and (f"{f.column} = '{f.values[0]}'" in self.formula_text(m)
+                                                           or f.values[0] in self.covers_by_itself(m)) for m in plan.metrics)
+
     def problem_with(self, plan: Plan) -> str | None:
         """Why this plan cannot be used, or None."""
         if plan.action == "decline":
@@ -277,6 +298,8 @@ class Catalog:
             return "Member months are not a number of members. Use custom_sql to count different members."
         if "rendering_npi" in plan.group_by and not plan.rank and re.search(r"\bhow many (?:different |distinct |unique )?providers\b", question, re.I):
             return "To count providers, use custom_sql with an empty group_by, and say in custom_request to count distinct rendering_npi."
+        if any(m.endswith("_pmpm") for m in plan.metrics) and not re.search(r"\b(per|each|every|average|pmpm|months?)\b", question, re.I):
+            return "The question does not ask for a cost per member per month. Use the total amount."
         medical = {"medical_paid": "total_cost", "why_medical_paid": "why_total_cost"}
         if set(plan.metrics) & medical.keys() and "total_cost" not in plan.metrics and ANY_COST.search(question) and not ONLY_MEDICAL.search(question) \
                 and {f.column for f in plan.filters} | set(plan.group_by) <= set(self.columns_for("total_cost")):

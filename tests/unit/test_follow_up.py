@@ -372,3 +372,47 @@ def test_a_level_is_not_told_as_a_change():
     check = lambda text: F.problems_with(text, facts, F.Scope([2021, 2022], []), [])
     assert "not a change" in check("In Ohio the rate dropped by [F1].")[0] and check("In Ohio the rate dropped by [F3].") == []
     assert check("Ohio had the largest drop, and its rate is [F1].") == []
+
+
+# ---------- small slips in a plan that code puts right by itself ----------
+
+def test_a_repeated_filter_is_dropped_but_a_real_one_is_not():
+    app = Assistant(model=object())
+    def filters(metric, column, value):
+        p = plan(metrics=[metric], filters=[only(column, value)]); app._tidy(p, [], "x"); return p.filters
+    assert filters("denied_claims", "claim_status", "Denied") == [] and filters("er_visits_per_1000", "pos_description", "Emergency Room") == []
+    assert filters("medical_paid", "claim_status", "Pended") and filters("denied_claims", "claim_status", "Paid")
+    assert filters("denied_claims", "claim_type", "Institutional-IP") and filters("er_visits", "pos_description", "Office")
+
+
+def test_a_why_step_gets_its_second_year_from_the_base_year():
+    app = Assistant(model=object())
+    p = plan(metrics=["why_total_cost"], group_by=[], years=[2023], base_year=2022); app._tidy(p, [], "Why did cost change?")
+    assert p.years == [2022, 2023] and p.base_year == 2022 and app.catalog.problem_with(p) is None
+    p = plan(metrics=["why_total_cost"], group_by=[], years=[2022, 2023], base_year=0); app._tidy(p, [], "Why did cost change?")
+    assert p.base_year == 2022
+    p = plan(metrics=["why_total_cost"], group_by=[], years=[2023], base_year=0); app._tidy(p, [], "Why did cost change?")
+    assert app.catalog.problem_with(p)  # no second year was named, so it is not guessed
+
+
+def test_er_visits_already_mean_the_emergency_room():
+    app = Assistant(model=object())
+    step = app.calculate({"plan": plan(metrics=["er_visits_per_1000"], group_by=["state"]), "steps": []}, None)["steps"][0]
+    part = lambda text: plan(action="finish", parts=[{"part": text, "step": 1, "decline_reason": "", "decline_detail": ""}])
+    ask_er = "Which state has the most emergency room visits?"
+    assert app._problem_with_finish(part(ask_er), [step], ask_er, False) is None
+    assert "filter on" in app._problem_with_finish(part("Emergency room visits for inpatient claims by state"), [step], "x", False)
+
+
+def test_an_opinion_word_is_asked_about(ask):
+    no = lambda word: plan(action="decline", metrics=[], decline_reason="not_in_data", decline_detail=word)
+    a = ask("Which specialty is worst?", no("worst"), before=None)
+    assert a.status == "clarify" and "What do you mean by 'worst'" in a.text
+    a = ask("How many Zorbax claims in 2022?", no("Zorbax"), before=None)
+    assert a.status == "declined"
+
+
+def test_two_groups_compared_come_with_their_gap():
+    app = Assistant(model=object())
+    step = app.calculate({"plan": plan(metrics=["medical_paid"], group_by=["state"], filters=[only("state", "OH", "TX")]), "steps": []}, None)["steps"][0]
+    assert any(" than " in f.meaning for f in app._facts([step]))

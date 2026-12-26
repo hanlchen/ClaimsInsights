@@ -129,7 +129,7 @@ class BedrockModel:
                     modelId=a["model"],
                     system=[{"text": system}],
                     messages=[{"role": "user", "content": [{"text": message}]}],
-                    inferenceConfig={"maxTokens": a["max_tokens"], "temperature": temperature},
+                    inferenceConfig={"maxTokens": a["max_tokens"]} | ({} if a.get("no_temperature") else {"temperature": temperature}),
                     outputConfig={"textFormat": {"type": "json_schema", "structure": {"jsonSchema": {
                         "name": reply_type.__name__.lower(), "schema": schema}}}},
                 )
