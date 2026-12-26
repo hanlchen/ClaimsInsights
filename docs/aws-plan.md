@@ -52,6 +52,17 @@ Browser --HTTPS, sign-in--> Lightsail server (Caddy, app) --private--> RDS Postg
 | 2. Higher model quota | AWS answers "too many requests". Seen at about 3 test scripts at once | Ask AWS. This limit is likely to come before the server's |
 | 3. Several servers | One is not enough, or it must stay up when one fails | A load balancer in front. The spending record must first move from a file to PostgreSQL. The claims and run log are already shared |
 
-## End of the week
+## Down and up again
 
-Save the run log to the Mac, then Han runs `terraform destroy`, undoes step 2 with `aws lightsail unpeer-vpc`, deletes the user's key, and checks that nothing is left. Delete date: 7 days after `apply`, set at A9.
+**Down** (stops all cost): `uv run python scripts/hosted.py down`, then `terraform destroy` in `infra/`. The first saves the question log and AI spending to `logs/hosted/`, switches the app off and deletes the server's AWS key.
+
+**Up** (about 15 to 20 minutes): `terraform apply` in `infra/`, then `uv run python scripts/hosted.py install`.
+
+| Comes back by itself | Changes or is gone |
+|---|---|
+| The app, claims data, catalog, limits and alerts | The web address: it contains the server's number |
+| The AI spending so far, so the $15 limit holds | Invited people, who must be invited again |
+| | The alert email needs its link clicked again |
+| | Old questions stay on the Mac and do not return to the Monitoring page |
+
+The network link (`peer-vpc`) may stay. It costs nothing.

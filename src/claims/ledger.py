@@ -94,6 +94,12 @@ class Ledger:
             self._append(f, type="reserved", id=call_id, dollars=dollars, **details)
             return call_id
 
+    def add_from_elsewhere(self, source: str, dollars: float):
+        """Count what another copy of the app spent. The same source again replaces the amount, so nothing counts twice."""
+        with self._locked() as f:
+            self._total(f)
+            self._append(f, type="settled", id=f"hosted-{source}", dollars=dollars)
+
     def settle(self, call_id: str, dollars: float, **details):
         with self._locked() as f:
             self._append(f, type="settled", id=call_id, dollars=dollars, **details)

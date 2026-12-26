@@ -5,6 +5,8 @@ uv run python scripts/hosted.py release        put the committed version on the 
 uv run python scripts/hosted.py back           return to the version before
 uv run python scripts/hosted.py test           ask the 12 test questions on the server (about $0.08) and show its health
 uv run python scripts/hosted.py data           publish the claims data and its catalog again
+uv run python scripts/hosted.py save           copy the question log and the AI spending to the Mac
+uv run python scripts/hosted.py down           save, then get ready for terraform destroy. The app stops working
 uv run python scripts/hosted.py invite EMAIL   let someone in. AWS emails them a first password
 
 Passwords and keys are never printed and never written on the Mac. They go straight to /etc/claims on the server."""
@@ -121,7 +123,7 @@ class Hosted:
         users = aws("cognito-idp", "list-users", "--user-pool-id", self.pool)["Users"]
         emails = {a["Value"].lower() for u in users if u["Enabled"] for a in u["Attributes"] if a["Name"] == "email"}
         if self.admin.lower() not in emails:
-            self.create(self.admin.lower())
+            self.create_admin(self.admin.lower())
             emails.add(self.admin.lower())
         client = self.found["aws_cognito_user_pool_client.page"]
         cookie = self.ssh("sudo sed -n 's/^cookie_secret = \"\\(.*\\)\"$/\\1/p' /etc/claims/secrets.toml 2>/dev/null || true") or secrets.token_hex(32)
@@ -136,6 +138,22 @@ client_kwargs = {{ prompt = "login" }}
 allowed = {json.dumps(sorted(emails))}
 admins = {json.dumps([self.admin.lower()])}
 """)
+
+    def create_admin(self, email: str):
+        """Han picks a password here, so there is no email to wait for."""
+        import boto3
+        pool = boto3.Session(profile_name="claims-admin", region_name=REGION).client("cognito-idp")
+        while True:
+            password = getpass.getpass(f"   Choose the sign-in password for {email} (12 or more, with a capital, a small letter and a number): ")
+            if len(password) < 12 or not (any(c.isupper() for c in password) and any(c.islower() for c in password) and any(c.isdigit() for c in password)):
+                print("   That one does not fit the rules.")
+            elif password != getpass.getpass("   Again: "):
+                print("   The two are different.")
+            else:
+                break
+        pool.admin_create_user(UserPoolId=self.pool, Username=email, MessageAction="SUPPRESS",
+                               UserAttributes=[{"Name": "email", "Value": email}, {"Name": "email_verified", "Value": "true"}])
+        pool.admin_set_user_password(UserPoolId=self.pool, Username=email, Password=password, Permanent=True)
 
     def create(self, email: str):
         aws("cognito-idp", "admin-create-user", "--user-pool-id", self.pool, "--username", email, "--desired-delivery-mediums", "EMAIL",
@@ -159,6 +177,34 @@ admins = {json.dumps([self.admin.lower()])}
         if done.returncode:
             sys.exit("Stopped: the new version was not taken into use.")
 
+    def save(self):
+        """The questions and reports go to logs/hosted/. The spending is added to the Mac's own record, so the $15 limit still counts it."""
+        code = ("import json,os,psycopg; c=psycopg.connect(os.environ['CLAIMS_LOG_URL']); "
+                "runs=[r[0] for r in c.execute('SELECT row FROM ops.run ORDER BY at')]; "
+                "reports=[dict(zip(('run_id','at','who','note'),map(str,r))) for r in c.execute('SELECT run_id,at,who,note FROM ops.report ORDER BY at')]; "
+                "money=[json.loads(x) for x in open('logs/spend.jsonl')]; print(json.dumps({'runs':runs,'reports':reports,'money':money}))")
+        found = json.loads(self.ssh("sudo systemd-run --quiet --pipe --wait --collect -p User=claims -p EnvironmentFile=/etc/claims/app.env "
+                                    f"-p WorkingDirectory=/opt/claims/current /opt/claims/current/.venv/bin/python -c {shlex.quote(code)}"))
+        source = self.found["aws_db_instance.claims"]["resource_id"]
+        folder = ROOT / "logs" / "hosted"
+        folder.mkdir(parents=True, exist_ok=True)
+        file = folder / f"{source}.json"
+        file.write_text(json.dumps(found, indent=1))
+        used = spent_there(found["money"])
+        BedrockModel().ledger.add_from_elsewhere(source, used)
+        print(f"Saved {len(found['runs'])} questions and {len(found['reports'])} reports in {file.relative_to(ROOT)}. "
+              f"The server spent ${used:.2f} on the AI model, ${BedrockModel().ledger.spent():.2f} in total.")
+
+    def down(self):
+        self.save()
+        self.ssh("sudo systemctl disable --now claims-health.timer claims.service")
+        # Terraform cannot delete the server's AWS user while it has a key that Terraform did not make.
+        for k in aws("iam", "list-access-keys", "--user-name", AWS_USER)["AccessKeyMetadata"]:
+            aws("iam", "delete-access-key", "--user-name", AWS_USER, "--access-key-id", k["AccessKeyId"])
+        subprocess.run(["ssh", *SSH, "-O", "exit", f"ubuntu@{self.host}"], stderr=subprocess.DEVNULL)
+        subprocess.run(["ssh-keygen", "-R", self.host], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        print("\nThe app is off and its AWS key is deleted. The server and database still cost money until you run:\n  cd infra\n  terraform destroy")
+
     def test(self):
         as_app = ("sudo systemd-run --quiet --pipe --wait --collect -p User=claims -p EnvironmentFile=/etc/claims/app.env "
                   "-p WorkingDirectory=/opt/claims/current /opt/claims/current/.venv/bin/python ")
@@ -171,6 +217,12 @@ admins = {json.dumps([self.admin.lower()])}
         run("ssh", *SSH, "-O", what, "-L", f"127.0.0.1:{TUNNEL}:{self.db}:5432", f"ubuntu@{self.host}", stderr=subprocess.DEVNULL)
 
 
+def spent_there(money: list[dict]) -> float:
+    """What the server itself spent: everything except the opening amount, which the Mac has already counted."""
+    last = {r["id"]: float(r["dollars"]) for r in money if r["id"] != "opening"}
+    return round(sum(last.values()), 6)
+
+
 def tests():
     print("Tests first")
     if subprocess.run([sys.executable, "scripts/check.py"], cwd=ROOT).returncode:
@@ -179,7 +231,7 @@ def tests():
 
 def main():
     what = sys.argv[1] if len(sys.argv) > 1 else ""
-    if what not in ("install", "release", "back", "data", "invite", "test") or (what == "invite") != (len(sys.argv) == 3):
+    if what not in ("install", "release", "back", "data", "invite", "test", "save", "down") or (what == "invite") != (len(sys.argv) == 3):
         sys.exit(__doc__)
     if what in ("install", "release"):
         tests()
@@ -198,6 +250,11 @@ def main():
         h.test()
     elif what == "back":
         print(h.ssh("sudo /opt/claims/release.sh --back"))
+    elif what == "save":
+        h.save()
+    elif what == "down":
+        h.down()
+        return
     elif what == "data":
         h.data()
     else:
