@@ -18,3 +18,10 @@ Step 2 of the new requirements (2026-12-24): Han approved four new metrics (deni
 Column meanings (2026-12-23): Han confirmed five meanings the dataset does not explain (`care_management_flag`, `elective_flag`, `high_cost_flag`, `compounded_flag`, `early_refill_flag`), in `config/columns.yml`.
 
 Hosting choices (2026-12-25): Han chose PostgreSQL on Amazon RDS for the claims, and Amazon Cognito for sign-in, by invitation. The AWS plan as a whole (A9) is not approved yet, and nothing has been created.
+
+| Approval | Date | What | Notes |
+|---|---|---|---|
+| A7, A8 | 2026-12-25 | Han accepted the test results, the app and the README, and moving to hosting | The run log shows no questions asked by Han on the new page, so his own 5 questions are not on record |
+| A9 | 2026-12-25 | The AWS plan and cost in `docs/aws-plan.md`: about $6 for 7 days, plus the model | Han runs `plan` and `apply` himself. Delete date: 7 days after `apply` |
+
+GitHub (2026-12-25): Han approved a private copy, so that the tests run on every push.

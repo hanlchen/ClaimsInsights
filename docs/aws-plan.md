@@ -1,6 +1,6 @@
 # AWS plan for A9
 
-Status: **waiting for Han's approval. Nothing has been created.** The files are in `infra/` and pass `terraform validate`. That does not prove AWS will accept them; `terraform plan` is the next test.
+Status: **approved by Han (A9), 2026-12-25. Nothing has been created yet.** The files are in `infra/` and pass `terraform validate`. That does not prove AWS will accept them; `terraform plan` is the next test.
 
 ## What it creates
 
