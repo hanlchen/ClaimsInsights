@@ -3,6 +3,7 @@
 uv run python scripts/hosted.py install        everything the first time. Safe to run again
 uv run python scripts/hosted.py release        put the committed version on the server, after the tests pass
 uv run python scripts/hosted.py back           return to the version before
+uv run python scripts/hosted.py test           ask the 12 test questions on the server (about $0.08) and show its health
 uv run python scripts/hosted.py data           publish the claims data and its catalog again
 uv run python scripts/hosted.py invite EMAIL   let someone in. AWS emails them a first password
 
@@ -158,6 +159,14 @@ admins = {json.dumps([self.admin.lower()])}
         if done.returncode:
             sys.exit("Stopped: the new version was not taken into use.")
 
+    def test(self):
+        as_app = ("sudo systemd-run --quiet --pipe --wait --collect -p User=claims -p EnvironmentFile=/etc/claims/app.env "
+                  "-p WorkingDirectory=/opt/claims/current /opt/claims/current/.venv/bin/python ")
+        print("The server's health")
+        subprocess.run(["ssh", *SSH, f"ubuntu@{self.host}", f"{as_app} -m claims.health --report {self.out['page']}"])
+        print("The 12 test questions, on the server (about a minute)")
+        subprocess.run(["ssh", *SSH, f"ubuntu@{self.host}", f"{as_app} tests/exam/run.py main"])
+
     def ssh_forward(self, what: str):
         run("ssh", *SSH, "-O", what, "-L", f"127.0.0.1:{TUNNEL}:{self.db}:5432", f"ubuntu@{self.host}", stderr=subprocess.DEVNULL)
 
@@ -170,7 +179,7 @@ def tests():
 
 def main():
     what = sys.argv[1] if len(sys.argv) > 1 else ""
-    if what not in ("install", "release", "back", "data", "invite") or (what == "invite") != (len(sys.argv) == 3):
+    if what not in ("install", "release", "back", "data", "invite", "test") or (what == "invite") != (len(sys.argv) == 3):
         sys.exit(__doc__)
     if what in ("install", "release"):
         tests()
@@ -183,7 +192,10 @@ def main():
         h.ledger()
         h.release()
     elif what == "release":
+        h.setup()  # the server's own settings belong to the version too
         h.release()
+    elif what == "test":
+        h.test()
     elif what == "back":
         print(h.ssh("sudo /opt/claims/release.sh --back"))
     elif what == "data":
@@ -192,6 +204,8 @@ def main():
         h.create(sys.argv[2].strip().lower())
         h.people()
         h.ssh("sudo systemctl restart claims.service")
+    if what in ("install", "release"):
+        h.ssh("sudo systemctl start claims-health.service || true")  # do not wait 5 minutes for the first signal
     print(f"\nDone. {h.out['page']}")
 
 

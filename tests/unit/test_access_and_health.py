@@ -93,3 +93,12 @@ def test_only_an_urgent_problem_sends_the_email(monkeypatch):
     health.report([health.Check("a", True, ""), health.Check("b", False, "", urgent=False)])
     health.report([health.Check("a", False, "")])
     assert sent == [1, 0]
+
+
+def test_a_spending_record_that_cannot_be_opened_is_a_finding_and_not_a_crash(monkeypatch):
+    def closed(self):
+        raise PermissionError("read-only")
+    monkeypatch.setattr(health.Ledger, "spent", closed)
+    monkeypatch.setattr(health.Runs, "since", lambda self, days: ([], []))
+    spending = next(c for c in health.checks() if c.name == "Model spending")
+    assert not spending.ok and spending.urgent

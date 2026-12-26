@@ -29,3 +29,9 @@ This tests the reply format only, not whether the SQL is right. Total cost: abou
 - **Error:** `InvalidInputException: Some names are already in use: claims-insights`, for the Lightsail server and the fixed address.
 - **Cause:** in Lightsail, keys, servers and addresses may not share a name. The key was created first and took it. `validate` and `plan` do not check this.
 - **Fix:** the server is now `claims-insights-server` and the address `claims-insights-address`. The 11 resources already created, including the database, stay as they are.
+
+## 2026-12-26: the app was installed, but the alarm stayed on
+
+- **Symptom:** the page worked, and CloudWatch had no "Healthy" signal at all.
+- **Cause:** the health check opens the spending record for writing, to lock it. Its service had read-only access, so it crashed before sending anything.
+- **Fix:** the service may write in `/opt/claims/shared`, and a record that cannot be opened is reported as a failed check.

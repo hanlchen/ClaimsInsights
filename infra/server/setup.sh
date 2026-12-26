@@ -53,6 +53,7 @@ EnvironmentFile=/etc/claims/app.env
 ExecStart=/opt/claims/current/.venv/bin/python -m claims.health --report https://$HOST
 NoNewPrivileges=true
 ProtectSystem=strict
+ReadWritePaths=/opt/claims/shared
 ProtectHome=true
 PrivateTmp=true
 EOF

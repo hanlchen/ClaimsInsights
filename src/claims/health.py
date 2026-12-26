@@ -57,8 +57,8 @@ def checks(page: str | None = None) -> list[Check]:
     try:
         ledger = Ledger(limits["project_cap"], limits["approved_up_to"])
         found.append(of_spending(ledger.spent(), ledger.limit))
-    except LedgerError as e:
-        found.append(Check("Model spending", False, str(e)))
+    except (LedgerError, OSError) as e:
+        found.append(Check("Model spending", False, f"the record cannot be used: {e}"))
     if page:
         try:
             with urllib.request.urlopen(f"{page.rstrip('/')}/_stcore/health", timeout=10) as r:
