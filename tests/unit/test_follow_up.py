@@ -2,6 +2,7 @@
 
 import pytest
 
+from claims import facts as F
 from claims import follow_up
 from claims.agents.graph import Assistant, WriterReply
 from claims.agents.model import LimitReached
@@ -126,7 +127,6 @@ def test_no_period_is_added_when_nobody_named_one(catalog):
 
 
 def test_a_group_too_small_to_rank_is_not_called_highest():
-    from claims import facts as F
     from claims.checks import GroupSize
     measure = F.Measure("denial_rate", "Denial rate", "percent")
     sizes = {("OH",): GroupSize(12, 5), ("TX",): GroupSize(400, 80)}
@@ -138,7 +138,6 @@ def test_a_group_too_small_to_rank_is_not_called_highest():
 
 
 def test_a_comparison_with_every_state_is_not_told_as_one_state():
-    from claims import facts as F
     facts = [F.Fact("F1", "Provider 1234567890 (ASC, TX): average cost per claim of all ASC providers, in every state", "$5")]
     check = lambda text: F.problems_with(text, facts, F.Scope([2022], []), [])
     assert "every state" in check("The average is [F1] for all ASC providers in Texas.")[0] and check("The average is [F1] for all ASC providers.") == []
@@ -199,7 +198,6 @@ def test_the_app_never_picks_a_period_even_if_the_model_does(ask):
 
 
 def test_a_count_for_one_member_may_be_the_highest():
-    from claims import facts as F
     from claims.checks import GroupSize
     facts = F.build([F.Measure("visits", "ER visits", "number")], ["member_id"], [("MBR1", 4)], {("MBR1",): GroupSize(4, 1)},
                     rule={"min_claims": 30, "min_members": 10})
@@ -207,7 +205,6 @@ def test_a_count_for_one_member_may_be_the_highest():
 
 
 def test_the_first_and_last_of_the_big_groups_are_marked():
-    from claims import facts as F
     from claims.checks import GroupSize
     big, small = GroupSize(400, 80), GroupSize(12, 5)
     rows, sizes = [("OH", 30.0), ("TX", 11.0), ("CA", 9.0), ("NY", 10.0)], {("OH",): small, ("TX",): big, ("CA",): big, ("NY",): big}
@@ -217,7 +214,6 @@ def test_the_first_and_last_of_the_big_groups_are_marked():
 
 
 def test_other_groups_are_not_described_without_numbers():
-    from claims import facts as F
     facts = [F.Fact("F1", "Denial rate, TX", "11.00%", 0, ("TX",))]
     check = lambda text: F.problems_with(text, facts, F.Scope([2022], []), [])
     assert "without their numbers" in check("Texas had [F1]. Other states had rates between these values.")[0]
@@ -294,7 +290,6 @@ def test_the_year_asked_about_is_explained_against_the_other(ask, said, year, ba
 
 
 def test_a_gap_in_dollars_is_not_told_as_a_gap_in_cost_per_claim():
-    from claims import facts as F
     app = Assistant(model=object())
     p = plan(metrics=["medical_paid"], years=[2023], group_by=["rendering_npi"], rank="highest", top=2, filters=[only("provider_state", "OH")])
     step = app.calculate({"plan": p, "steps": []}, None)["steps"][0]
@@ -324,7 +319,6 @@ def test_a_request_to_rank_shows_more_than_one(ask):
 
 
 def test_most_and_least_have_to_be_true():
-    from claims import facts as F
     facts = [F.Fact(f"F{i}", f"Number of denied claims, {g}", str(n), 0, (g,), measure="Denied claims") for i, (g, n) in enumerate([("Oncology", 20), ("Radiology", 79)], 1)]
     check = lambda text: F.problems_with(text, facts, F.Scope([2022], []), [])
     assert "Another group" in check("Oncology had the most denied claims, with [F1].")[0]
@@ -335,7 +329,6 @@ def test_most_and_least_have_to_be_true():
 
 
 def test_a_claim_count_may_be_told_as_claims():
-    from claims import facts as F
     facts = [F.Fact("F1", "Medical paid, OH", "$5", 0, ("OH",), measure="Medical paid"), F.Fact("F2", "Claim count, OH", "84", 0, ("OH",), measure="Claim count")]
     check = lambda text: F.problems_with(text, facts, F.Scope([2022], []), [])
     assert check("Ohio had [F1] in medical paid from [F2] claims.") == [] and check("Ohio had [F2] in medical paid.")
@@ -347,7 +340,6 @@ def test_highest_first_is_not_a_request_for_one(ask):
 
 
 def test_the_plain_answer_passes_for_providers_that_were_looked_up():
-    from claims import facts as F
     app = Assistant(model=object())
     p = plan(metrics=["medical_paid", "claim_count", "cost_per_claim"], group_by=["rendering_npi"], filters=[only("rendering_npi", "1575695214", "1236418230")])
     step = app.calculate({"plan": p, "steps": []}, None)["steps"][0]
@@ -357,7 +349,6 @@ def test_the_plain_answer_passes_for_providers_that_were_looked_up():
 
 
 def test_a_plain_answer_lists_every_rate_and_keeps_the_last_number():
-    from claims import facts as F
     app = Assistant(model=object())
     step = app.calculate({"plan": plan(group_by=["payer_type"]), "steps": []}, None)["steps"][0]
     plain = app._plain(app._facts([step]), [step], always=True)
@@ -366,7 +357,6 @@ def test_a_plain_answer_lists_every_rate_and_keeps_the_last_number():
 
 
 def test_a_level_is_not_told_as_a_change():
-    from claims import facts as F
     facts = [F.Fact("F1", "Denial rate, OH", "9.00%", 0, ("OH",), measure="Denial rate"), F.Fact("F2", "Denial rate, TX", "11.00%", 0, ("TX",), measure="Denial rate"),
              F.Fact("F3", "Decrease in Denial rate, OH, 2021 to 2022", "1.00 percentage points", -1, ("OH",), measure="Denial rate")]
     check = lambda text: F.problems_with(text, facts, F.Scope([2021, 2022], []), [])
@@ -462,7 +452,6 @@ def test_the_ranking_comes_with_the_step_about_its_groups():
 # ---------- comparisons worked out by code ----------
 
 def test_comparisons_match_the_table():
-    from claims import facts as F
     rows = [("A", "F", 5.0), ("A", "M", 9.0), ("B", "F", 7.0), ("B", "M", 6.0), ("C", "F", 3.0), ("C", "M", 3.001)]
     said = " ".join(F.comparisons([F.Measure("x", "Denial rate", "percent")], ["plan_type", "sex"], rows))
     assert "higher for women than men in B." in said and "higher for men than women in A." in said and "same for women and men in C" in said and "widest gap was in A" in said
@@ -471,7 +460,6 @@ def test_comparisons_match_the_table():
 
 
 def test_every_two_way_plain_answer_passes_its_own_check():
-    from claims import facts as F
     app = Assistant(model=object())
     for metric, groups in [("denial_rate", ["age_band", "network_status"]), ("total_pmpm", ["age_band", "sex"]), ("cost_per_claim", ["claim_type", "network_status"]),
                            ("denial_rate", ["income_band", "network_status"]), ("er_visits_per_1000", ["payer_type", "sex"]), ("denial_rate", ["state"])]:
@@ -482,7 +470,6 @@ def test_every_two_way_plain_answer_passes_its_own_check():
 
 
 def test_the_last_number_is_kept_and_broken_sentences_are_not():
-    from claims import facts as F
     facts = [F.Fact("F1", "ER visits, A, F", "311.1", 0, ("A", "F"), measure="ER visits"), F.Fact("F2", "ER visits, A, M", "575.8", 0, ("A", "M"), measure="ER visits")]
     assert F.link("In A, men had [F2], compared to women [F1].", facts) == "In A, men had [F2], compared to women ([F1])."
     assert F.link("In A, men had [F2] and women have [F1].", facts).endswith("have [F1].")
@@ -497,3 +484,27 @@ def test_a_long_plain_answer_says_when_small_groups_were_left_out():
     step = app.calculate({"plan": plan(group_by=["state"], filters=[only("payer_type", "medicaid")], years=[2023]), "steps": []}, None)["steps"][0]
     facts = app._facts([step])
     assert any(f.small for f in facts) and app._plain(facts, [step], always=True).startswith("Among the groups big enough to rank, ")
+
+
+# ---------- who changed the most ----------
+
+SPLIT = [("Red", 2021, 500.0), ("Red", 2022, 480.0), ("Red", 2023, 400.0), ("Blue", 2021, 1800.0), ("Blue", 2022, 1790.0), ("Blue", 2023, 1710.0),
+         ("Green", 2021, 90.0), ("Green", 2022, 95.0), ("Green", 2023, 97.0)]
+
+
+def test_who_changed_the_most_is_worked_out_by_code():
+    said = " ".join(F.comparisons([F.Measure("x", "Medical paid", "dollars")], ["claim_type", "year"], SPLIT))
+    assert "2021 to 2023: fell the most in amount for Red, and in percent for Red." in said
+    assert "2021 to 2023: rose the most in amount for Green" in said
+
+
+def test_a_false_largest_change_is_refused():
+    facts = F.build([F.Measure("x", "Medical paid", "dollars")], ["claim_type", "year"], SPLIT, {})
+    of = lambda group, period, percent=False: next(f.id for f in facts if f.groups == (group,) and f"{period}{', as a percent' if percent else ''}" == f.meaning.split(f"{group}, ")[-1])
+    bad = lambda text: F._not_the_biggest_change(text, facts)
+    assert bad(f"The largest drop was in Blue claims, which decreased by [{of('Blue', '2021 to 2023')}].")
+    assert not bad(f"The largest drop was in Red claims, which decreased by [{of('Red', '2021 to 2023')}].")
+    assert bad(f"Blue fell the most, by [{of('Blue', '2021 to 2023', True)}].") and not bad(f"Red fell the most, by [{of('Red', '2021 to 2023', True)}].")
+    assert bad(f"The largest drop was in Blue, from [{of('Blue', '2021')}] to [{of('Blue', '2023')}].")
+    assert not bad(f"The largest increase was in Green, by [{of('Green', '2021 to 2022')}].") and not bad(f"Blue saw a drop of [{of('Blue', '2021 to 2022')}].")
+    assert not F._not_the_most(f"Red fell the most, from [{of('Red', '2021')}] to [{of('Red', '2023')}].", facts)

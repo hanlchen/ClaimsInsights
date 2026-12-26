@@ -763,3 +763,31 @@ def test_the_part_that_asks_why_always_gets_the_same_plain_reason(run):
     done = finish(("denial rate in 2021 and 2022", 1), ("why it changed", 0, "columns_missing", "a method"))
     a = run(rate, done, say("The denial rate fell from 2021 to 2022, from [F1] to [F2]."), question="Why did the denial rate change from 2021 to 2022?")
     assert a.status == "answered" and len(a.unanswered) == 1 and "not why" in a.unanswered[0]
+
+
+# ---------- changes ----------
+
+def test_a_question_about_a_change_gets_the_years_side_by_side(run):
+    p = plan(group_by=["plan_type"], years=(2022, 2023), rank="highest", top=1)
+    app = Assistant(Script(), Database())
+    app._tidy(p, [], "Which plan type's denial rate changed the most from 2022 to 2023?")
+    assert p.group_by == ["plan_type", "year"] and not p.rank
+    for question, groups in (("Denial rate by plan type, 2022 and 2023 combined, did it change?", ["plan_type"]), ("Denial rate by plan type for 2022 and 2023?", ["plan_type"]),
+                             ("Which doctor's denial rate rose the most?", ["rendering_npi"])):
+        p = plan(group_by=groups, years=(2022, 2023))
+        app._tidy(p, [], question)
+        assert p.group_by == groups
+
+
+def test_a_difference_of_a_rate_is_not_called_the_rate():
+    from claims import approved
+    app = Assistant(Script(), Database())
+    rate = "100.0 * count(*) FILTER (WHERE claim_status = 'Denied') / nullif(count(*) FILTER (WHERE claim_status IN ('Paid', 'Denied', 'Adjusted')), 0)"
+    by_year = f"WITH y AS (SELECT service_year, {rate} AS r FROM mart.fact_medical_claim WHERE service_year IN (2022, 2023) GROUP BY 1)"
+    minus = f"{by_year} SELECT max(r) FILTER (WHERE service_year = 2023) - max(r) FILTER (WHERE service_year = 2022) AS value FROM y"
+    assert approved.is_difference(app.catalog, minus, "denial_rate")
+    assert not approved.is_difference(app.catalog, f"SELECT {rate} AS value FROM mart.fact_medical_claim WHERE service_year = 2023", "denial_rate")
+    found = app._run_custom(plan(status="custom", metrics=(), request="change in denial rate", years=(2022, 2023), group_by=()),
+                            custom(minus, name="denial rate", unit="percent", kind="average", approved_metric="denial_rate"), "How did the denial rate change?")
+    m = found["measures"][0]
+    assert m.name == "Change in denial rate" and F.show(-1.234, m.unit) == "-1.23 percentage points"

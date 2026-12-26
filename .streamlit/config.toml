@@ -1,0 +1,14 @@
+[server]
+address = "localhost"          # only this Mac can open it
+fileWatcherType = "none"
+
+[browser]
+gatherUsageStats = false       # nothing leaves the machine except model calls
+
+[client]
+showErrorDetails = "none"
+toolbarMode = "minimal"
+
+[theme]
+base = "light"                 # the chart colors are chosen for a light page
+primaryColor = "#257de0"

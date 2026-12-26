@@ -276,7 +276,7 @@ The plan must end after the hosted week does. Command 4 shows that Lightsail ans
 ```
 config/       metrics.yml, models.yml, denial_codes.csv
 src/claims/   ingest/  agents/  safety/  drivers.py  checks.py  ledger.py  cli.py
-app/          streamlit_app.py
+app/          streamlit_app.py (the page; which chart to draw is decided in src/claims/chart.py)
 tests/        unit/  safety/  answers/ (locked SQL and results)
 profiling/    profile.py
 infra/        Terraform (Stage 6)

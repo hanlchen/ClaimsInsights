@@ -37,6 +37,8 @@ def show(value: float | None, unit: str) -> str:
         return "no data"
     if unit == "percent":
         return f"{value:.2f}%"
+    if unit == "percentage points":
+        return f"{value:.2f} percentage points"
     if unit.startswith("dollars"):
         return ("-" if value < 0 else "") + (f"${abs(value):,.2f}" if abs(value) < 10_000 else f"${abs(value):,.0f}")
     if "per 1,000" in unit or unit == "days":
@@ -175,11 +177,31 @@ def plain_answer(steps: list[tuple[list[Fact], str, str, dict]]) -> str:
 SAY = {"F": "women", "M": "men", "In-Network": "in-network", "Out-of-Network": "out-of-network"}
 
 
+def _biggest_changes(measures: list[Measure], at: int, rows: list[tuple], small: set) -> list[str]:
+    """Which group rose and fell the most between two years, in amount and in percent."""
+    said = []
+    for i, m in enumerate(measures):
+        value = {(r[1 - at], r[at]): float(r[2 + i]) for r in rows if r[2 + i] is not None and tuple(group_label(k) for k in r[:2]) not in small}
+        years = sorted({y for _, y in value})
+        for a, b in list(pairwise(years)) + ([(years[0], years[-1])] if len(years) > 2 else []):
+            change = {g: value[g, b] - value[g, a] for g, y in value if y == a and (g, b) in value}
+            percent = {g: 100 * c / value[g, a] for g, c in change.items() if value[g, a]}
+            if len(change) < 2:
+                continue
+            for word, way in (("fell", -1), ("rose", 1)):
+                kinds = [("percentage points", change)] if m.unit == "percent" else [("amount", change), ("percent", percent)]
+                if tops := [(k, max(c, key=lambda g: way * c[g])) for k, c in kinds if c and max(way * v for v in c.values()) > 0]:
+                    said.append(f"{m.name}, {a} to {b}: {word} the most in " + ", and in ".join(f"{k} for {group_label(g)}" for k, g in tops) + ".")
+    return said
+
+
 def comparisons(measures: list[Measure], group_by: list[str], rows: list[tuple], small: set = frozenset()) -> list[str]:
     """Which side is higher, for a table split two ways where one side has two values, such as men and women. Worked out here, so the Writer
     never has to read it off a table. small: groups too small to rank, which take no part."""
     if len(group_by) != 2:
         return []
+    if "year" in group_by:
+        return _biggest_changes(measures, group_by.index("year"), rows, small)
     said = []
     for i, m in enumerate(measures):
         for side in (0, 1):
@@ -418,7 +440,38 @@ def named_groups(catalog: Catalog, text: str) -> list[tuple[str, str]]:
 
 MOST = re.compile(r"\b(?:(?P<high>highest|largest|biggest|(?:the|has|had|have) most(?! (?:expensive|costly|common)))|(?P<low>lowest|smallest|fewest|the least(?! (?:expensive|costly))))\b"
                   r"(?! (?:gap|difference|drop|fall|rise|change|increase|decrease|contributor))", re.I)
+MOST_CHANGED = re.compile(
+    r"\b(?:(?P<low>smallest)|largest|biggest|greatest|steepest|sharpest|highest) (?:(?:overall|total|percentage|percent|dollar|yearly|annual) )?"
+    r"(?P<way>drop|fall|decrease|decline|reduction|rise|increase|growth|change)\b"
+    r"|\b(?P<verb>fell|dropped|decreased|declined|rose|increased|grew|changed) (?:the |by the )?(?:most|(?P<little>least))\b", re.I)
+PERIOD = re.compile(r", (\d{4} to \d{4})(, as a percent)?")
 CHANGED_BY = re.compile(r"\b(?:rose|fell|dropped|declined|increased|decreased|grew|went (?:up|down)|higher|lower) by \[(F\d+)\]", re.I)
+
+
+def _not_the_biggest_change(sentence: str, facts: list[Fact]) -> list[str]:
+    """ "The largest drop was in professional claims" when another group fell further between the same years."""
+    known, found = {f.id: f for f in facts}, []
+    marks = list(re.finditer(r"\[(F\d+)\]", sentence))
+    for word in MOST_CHANGED.finditer(sentence):
+        said = (word["way"] or word["verb"]).lower()
+        ways = {0, 1, -1} if said.startswith("change") else {-1} if DOWN.fullmatch(said) else {1}
+        near = [known[m[1]] for m in marks if m.start() > word.end()] + [known[m[1]] for m in reversed(marks) if m.end() < word.start()]
+        near = [f for f in near if f.measure and f.groups]
+        f = next((f for f in near if f.direction in ways and PERIOD.search(f.meaning)), None)
+        if not near:
+            continue
+        kind = lambda x: PERIOD.search(x.meaning).groups()
+        changes = [x for x in facts if x.step == near[0].step and x.measure == near[0].measure and x.groups and x.direction in ways and PERIOD.search(x.meaning)]
+        size = lambda x: float(re.sub(r"[^\d.]", "", x.text) or 0)
+        end = min if word["low"] or word["little"] else max
+        tops = {k: end(size(x) for x in changes if kind(x) == k) for k in {kind(x) for x in changes}}
+        # Without a number for the change itself, the group has to be first between the two years given, or else in any period.
+        ends = " to ".join(sorted(y for x in near if x.groups == near[0].groups for y in re.findall(r", (\d{4})(?= \(|$)", x.meaning)))
+        changes = [x for x in changes if kind(x)[0] == ends] or changes
+        right = size(f) == tops[kind(f)] if f else not tops or any(x.groups == near[0].groups and size(x) == tops[kind(x)] for x in changes)
+        if not right:
+            found.append(f"{' '.join((f or near[0]).groups)} does not have the {word[0].strip().lower()}. Another group does.")
+    return found
 
 
 def _not_the_most(sentence: str, facts: list[Fact]) -> list[str]:
@@ -426,6 +479,8 @@ def _not_the_most(sentence: str, facts: list[Fact]) -> list[str]:
     known, found = {f.id: f for f in facts}, []
     marks = list(re.finditer(r"\[(F\d+)\]", sentence))
     for word in MOST.finditer(sentence):
+        if re.search(r"\b(?:fell|dropped|decreased|declined|rose|increased|grew|changed) (?:by )?$", sentence[:word.start()], re.I):
+            continue  # "fell the most" is about a change
         near = next((m for m in marks if m.start() > word.end()), None) or next((m for m in reversed(marks) if m.end() < word.start()), None)
         f = known[near[1]] if near else None
         if not f or f.direction or not f.measure or not f.groups or not f.meaning.startswith((f.measure, "Number of")):
@@ -528,7 +583,7 @@ def problems_with(text: str, facts: list[Fact], plan: Scope, labels: list[str], 
         if any("in every state" in f.meaning for f in used_here) and (m := re.search(rf"\bproviders (?:in|from) (?!every|all)({PLACE})\b", sentence, re.I)):
             found.append(f"The comparison covers providers in every state, not only {m.group(1)}.")
         found += [f"{u} is an amount, not a change, so nothing rose or fell by it." for u in CHANGED_BY.findall(sentence) if not known[u].direction]
-        found += _swapped(sentence, facts) + _not_the_most(sentence, facts)
+        found += _swapped(sentence, facts) + _not_the_most(sentence, facts) + _not_the_biggest_change(sentence, facts)
         # A number for all claims must not be told as the number for inpatient claims.
         for column, value in plan.named:
             wide = [u for u in re.findall(r"\[(F\d+)\]", sentence) if known[u].covers is not None and not {column, value} & set(known[u].covers)]

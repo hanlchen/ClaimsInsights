@@ -67,6 +67,25 @@ def metric_used(catalog: Catalog, sql: str, request: str, claimed: str = "") -> 
     return claimed if claimed in catalog.metrics else ""
 
 
+def is_difference(catalog: Catalog, sql: str, key: str) -> bool:
+    """Whether the value is one number minus another, such as 2023 minus 2022. Then it is a change in the metric, not the metric."""
+    tree = sqlglot.parse_one(sql, read="duckdb")
+    formulas = {_bare(sqlglot.parse_one(f, read="duckdb")) for f in leaves(catalog, key)}
+    node, seen = tree.selects[-1], set()
+    while True:
+        node = node.unalias()
+        if isinstance(node, (exp.Abs, exp.Round, exp.Paren, exp.Coalesce)):
+            node = node.this
+        elif isinstance(node, exp.Column) and node.name not in seen:
+            seen.add(node.name)
+            made = [a for a in tree.find_all(exp.Alias) if a.alias == node.name and not isinstance(a.this, exp.Column)]
+            if not made:
+                return False
+            node = made[-1]
+        else:
+            return isinstance(node, exp.Sub) and _bare(node) not in formulas
+
+
 def problem(catalog: Catalog, sql: str, key: str) -> str | None:
     """Why this query does not follow the approved definition, or None."""
     tree = sqlglot.parse_one(sql, read="duckdb")

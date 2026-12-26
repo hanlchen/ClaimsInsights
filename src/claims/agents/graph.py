@@ -39,6 +39,10 @@ SEVERAL = re.compile(r"\b(?:which|what)(?: are the| were the)?\s+(?:[\w-]+\s+){0
 KEPT = {"action", "metrics", "custom_request", "years", "group_by", "filters", "rank", "top", "base_year"}  # what a follow-up starts from
 
 
+CHANGED = re.compile(r"\b(?:chang(?:e|ed|es|ing)|trend\w*|rose|risen|rise|fell|fallen|fall|dropp?(?:ed)?|gr[eo]wn?|increas(?:e|ed)|decreas(?:e|ed)|declined?|year over year|over time)\b", re.I)
+TOGETHER = re.compile(r"\b(?:combined|together|in total|altogether)\b", re.I)
+
+
 class SQLReply(Strict):
     sql: str
     name: str
@@ -463,6 +467,10 @@ class Assistant:
                 plan.base_year = min(plan.years)
         if set(plan.metrics) & CHANGES.keys() and len(plan.years) == 2 and (found := self._year_asked_about(steps, question)) in plan.years:
             plan.base_year = next(y for y in plan.years if y != found)  # explain the year asked about, against the other one
+        # "How did it change from 2022 to 2023" needs the years side by side. Added together, they show no change.
+        if plan.action == "run_step" and not set(plan.metrics) & CHANGES.keys() and len(set(plan.years)) > 1 and not {"year", "month"} & set(plan.group_by) \
+                and CHANGED.search(question) and not TOGETHER.search(question) and all(len(self.catalog.values.get(c, [])) in range(1, 16) for c in plan.group_by):
+            plan.group_by, plan.rank = [*plan.group_by, "year"], ""
         if plan.group_by == ["year"]:
             plan.rank = ""  # there are only three years, so all of them are shown
         if plan.rank and plan.top <= 1 and not steps and re.search(r"^\W*(?:please )?(?:rank|sort|order|list)\b", question, re.I) \
@@ -695,11 +703,15 @@ class Assistant:
             if drift := approved.problem(self.catalog, sql, metric):
                 wrong.append(drift)
             reply.name, reply.unit = self.catalog.metrics[metric]["name"], approved.unit(self.catalog, metric)
+        percent = reply.unit
+        if metric and approved.is_difference(self.catalog, sql, metric):
+            reply.name = f"Change in {reply.name[0].lower()}{reply.name[1:]}"
+            reply.unit = "percentage points" if reply.unit == "percent" else reply.unit
         look = {
             "fraud labels": lambda: checks.fraud_only_counted(sql, plan.group_by),
             "joins repeat no claims": lambda: checks.joins_repeat_no_claims(sql, self.db),
             "joins are linked": lambda: checks.joins_are_linked(sql, self.db),
-            "percent": lambda: checks.percent_is_out_of_100(sql, reply.unit),
+            "percent": lambda: checks.percent_is_out_of_100(sql, percent),
             "top percent": lambda: checks.top_percent_is_counted(sql, question),
             "claim statuses": lambda: f"as the approved definition of {self.catalog.metrics[metric]['name']} says" if metric
             else checks.right_statuses(sql, checks.about_statuses(question, plan.custom_request), self.db),
@@ -1040,7 +1052,10 @@ class Assistant:
         return named + (["Specialty", "State"] if x.providers else []) + (["Reason"] if x.meanings else []) + [m.name for m in x.measures]
 
     def _details(self, x: Step) -> dict:
-        return {"columns": self._columns(x),
+        rule = self.catalog.config["rules"]["small_group"]
+        rate = bool(x.measures) and x.measures[0].unit not in ("dollars", "claims") and not x.is_why
+        small = [rate and bool(z) and z.is_small(rule) for z in (x.sizes.get(tuple(checks.group_label(v) for v in r[:len(x.groups)])) for r in x.result.rows)]
+        return {"columns": self._columns(x), "groups": len(x.groups), "small": small if x.groups else [],
                 "rows": self._table(x), "definitions": self._definitions(x), "route": x.route, "assumptions": x.assumptions,
                 "checks": x.checks, "sql": x.sql, "claims_used": sum(z.claims or 0 for z in x.sizes.values())}
 
@@ -1055,7 +1070,8 @@ class Assistant:
         details = [self._details(x) for x in used]
         return Answer("answered", F.fill(d.answer, facts), [F.fill(p, facts) for p in d.points], s.get("unanswered", []),
                       self._caveats(used), "" if bad else F.fill(d.next_question, facts),
-                      [{"reason": x.plan.reason, "about": x.about, **y} for x, y in zip(used, details)], **details[-1],
+                      [{"reason": x.plan.reason, "about": x.about, **y} for x, y in zip(used, details)],
+                      **{k: v for k, v in details[-1].items() if k not in ("groups", "small")},
                       requests=[x.plan.model_dump(include=KEPT) for x in used])
 
     def _save(self, question: str, answer: Answer, usage: Usage):
