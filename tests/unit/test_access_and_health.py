@@ -82,4 +82,14 @@ def test_alerts():
     assert failing([]) == [] and failing([good] * 10) == [] and failing([good] * 8 + [bad] * 2) == []
     assert failing([good] * 7 + [bad] * 3) == ["Failed questions"] and failing([bad] * 4) == []  # too few to say
     assert failing([slow] * 6) == ["Speed"] and failing([good], [{}]) == ["Answers reported as wrong"]
-    assert health.of_spending(11.9, 15).ok and not health.of_spending(12.0, 15).ok
+    assert health.of_spending(13.4, 15).ok and not health.of_spending(13.5, 15).ok
+    assert not health.of_spending(14, 15).urgent and health.of_spending(15, 15).urgent
+
+
+def test_only_an_urgent_problem_sends_the_email(monkeypatch):
+    sent = []
+    import boto3
+    monkeypatch.setattr(boto3, "client", lambda name: type("C", (), {"put_metric_data": lambda self, **k: sent.append(k["MetricData"][0]["Value"])})())
+    health.report([health.Check("a", True, ""), health.Check("b", False, "", urgent=False)])
+    health.report([health.Check("a", False, "")])
+    assert sent == [1, 0]

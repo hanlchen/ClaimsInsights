@@ -11,6 +11,7 @@ from claims.agents.graph import Assistant, WriterReply
 from claims.agents.model import NotSignedIn
 from claims.chart import chart_for, number
 from claims.metrics import ROOT
+from claims.ledger import OverBudget
 from claims.plan import PERIOD_QUESTION
 from claims.runs import Runs
 from claims.safety.database import DATABASE
@@ -141,8 +142,31 @@ def test_the_monitoring_page_shows_failures_and_reports(monkeypatch, tmp_path):
     log.add(row, "local"), log.add({**row, "status": "stopped", "question": "Broken one"}, "local")
     log.report(log.add({**row, "question": "Odd one"}, "local"), "too high", "local")
     monkeypatch.setattr(Runs.__init__, "__defaults__", (tmp_path / "runs.jsonl",))
-    code = "import runpy, streamlit as st\nst.navigation = lambda *a, **k: type('N', (), {'run': lambda s: None})()\nrunpy.run_path(%r)['monitoring']()" % PAGE
+    import streamlit
+    monkeypatch.setattr(streamlit, "navigation", lambda *a, **k: type("N", (), {"run": lambda s: None})())
+    code = "import runpy\nrunpy.run_path(%r)['monitoring']()" % PAGE
     at = AppTest.from_string(code, default_timeout=30).run()
     shown = " ".join(e.label for e in at.expander).replace("\\", "")
     assert not at.exception and at.metric[0].value == "3" and "Broken one" in shown and "Odd one" in shown and "Good one" not in shown
     assert any("reported as wrong" in e.value for e in at.error)
+
+
+def test_a_visitor_has_ten_questions_and_a_new_conversation_gives_no_more(page, monkeypatch):
+    from claims import access
+    monkeypatch.setattr(access, "visitor", lambda *a: access.Visitor(True, False, "abc123"))
+    at, _ = page(*[OverBudget("Spent $14.99. Ask Han")] * 10)
+    for n in range(10):
+        at.chat_input[0].set_value(f"Denial rate in 2022, try {n}?").run()
+    assert "budget for the AI model has been used up" in words(at) and "14.99" not in words(at) and "per visit" not in words(at)
+    next(b for b in at.button if b.label == "New conversation").click().run()
+    at.chat_input[0].set_value("One more?").run()
+    assert "10 questions per visit" in words(at) and not at.exception
+
+
+def test_the_day_has_a_limit_for_everyone_together(page, monkeypatch):
+    from claims import access
+    monkeypatch.setattr(access, "visitor", lambda *a: access.Visitor(True, False, "abc123"))
+    monkeypatch.setattr(Runs, "today", lambda self: 100)
+    at, _ = page()
+    at.chat_input[0].set_value("Denial rate in 2022?").run()
+    assert "come back tomorrow" in words(at) and not at.exception

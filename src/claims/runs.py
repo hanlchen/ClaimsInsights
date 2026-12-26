@@ -78,6 +78,13 @@ class Runs:
             return rows, [dict(zip(("run_id", "at", "who", "note"), (r[0], r[1].isoformat(timespec="seconds"), *r[2:]))) for r in found]
         return ([r for r in self._recent(self.file, start) if r.get("who")], self._recent(self.reports, start))
 
+    def today(self) -> int:
+        """How many questions were asked on the page in the last 24 hours."""
+        if self.address:
+            with self._connect() as con:
+                return con.execute("SELECT count(*) FROM ops.run WHERE at >= %s AND who <> ''", (now() - timedelta(days=1),)).fetchone()[0]
+        return len(self.since(1)[0])
+
     @staticmethod
     def _recent(path: Path, start: datetime) -> list[dict]:
         if not path.exists():

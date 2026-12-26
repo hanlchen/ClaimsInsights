@@ -176,9 +176,28 @@ def go_to_newest(number: int):
             unsafe_allow_javascript=True)
 
 
+def over_limit() -> str:
+    """Why this question may not be asked, or nothing. "New conversation" does not start the count again."""
+    s = st.session_state
+    if s.visitor.who == "local":
+        return ""
+    limits, s.count = s.assistant.limits, s.get("count", 0) + 1
+    if s.count > limits["questions_per_visit"]:
+        return f"This demo answers {limits['questions_per_visit']} questions per visit, and you have used them. Thank you for trying it."
+    try:
+        if s.assistant.runs.today() >= limits["questions_per_day"]:
+            return "This demo has answered its questions for today. Please come back tomorrow."
+    except Exception:
+        logging.exception("The day's questions cannot be counted")
+        return "The app cannot answer right now. Please try again in a few minutes."
+    return ""
+
+
 def answer(said: str) -> Answer:
     """Ask, keeping what a reply or a follow-up needs."""
     s = st.session_state
+    if not s.get("asked") and (why := over_limit()):  # a reply to the app's own question is free
+        return Answer("stopped", why)
     with st.status("Working on it", expanded=False) as status:
         try:
             a = s.assistant.ask(said, s.get("asked"), lambda now: status.update(label=now), None if s.get("asked") else s.get("before"),

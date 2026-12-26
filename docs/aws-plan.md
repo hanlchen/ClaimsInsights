@@ -1,6 +1,6 @@
 # AWS plan for A9
 
-Status: **approved by Han (A9), 2026-12-25. Nothing has been created yet.** The files are in `infra/` and pass `terraform validate`. That does not prove AWS will accept them; `terraform plan` is the next test.
+Status: **approved by Han (A9) and created on 2026-12-25** (18 resources). Delete date: **2027-01-01**. The app is installed with `scripts/hosted.py`.
 
 ## What it creates
 
@@ -41,7 +41,8 @@ Browser --HTTPS, sign-in--> Lightsail server (Caddy, app) --private--> RDS Postg
 - On the server, the sign-in settings must include `client_kwargs = { prompt = "login" }`, so that signing in again after signing out asks for the password. To be tested on the server.
 - The sign-in client's secret will be in the local Terraform state file. Git ignores that file. Do not share it.
 - **Not tested yet:** whether the Free plan allows each part, Cognito with this page (sign-in was tested with a stand-in service), and PostgreSQL 17 (local tests ran on 14).
-- The scripts that install the app on the server are written after A9, because they can only be tested there.
+- `uv run python scripts/hosted.py install` installs the app; `release`, `back`, `data` and `invite EMAIL` run it afterwards.
+- Limits for people who sign in: 10 questions per visit and 100 a day in total.
 
 ## If more people use it
 

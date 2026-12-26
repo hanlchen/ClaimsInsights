@@ -1,6 +1,7 @@
 """The agent graph and its single entry point, Assistant.ask()."""
 
 import json
+import logging
 import os
 import re
 import time
@@ -45,6 +46,8 @@ TOGETHER = re.compile(r"\b(?:combined|together|in total|altogether)\b", re.I)
 
 AHEAD = ThreadPoolExecutor(max_workers=4, thread_name_prefix="writer")
 KEEP_ANSWERS = 200
+NO_MONEY = "The budget for the AI model has been used up, so I cannot answer new questions for now."
+BUSY = "The AI model cannot be reached right now, so I have no answer. Please try again in a minute."
 
 
 class SQLReply(Strict):
@@ -237,7 +240,10 @@ class Assistant:
         except LimitReached as e:
             answer = Answer("stopped", f"{e} I stopped without a checked answer.")
         except (OverBudget, LedgerError, ModelFailed) as e:
-            answer = Answer("stopped", str(e))
+            # A visitor gets a plain message. The reason is for whoever runs the app.
+            logging.warning("Stopped: %s", e)
+            hosted = self.who not in ("", "local")
+            answer = Answer("stopped", (NO_MONEY if isinstance(e, OverBudget) else BUSY) if hosted else str(e))
         answer.calls, answer.dollars = usage.calls, usage.dollars
         answer.question, answer.read_as = state["question"], read_as
         answer.seconds, answer.trace = round(time.monotonic() - started, 1), trace

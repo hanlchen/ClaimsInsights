@@ -1,4 +1,4 @@
-"""Is the app well? uv run claims-health
+"""Is the app well? uv run claims-health [address of the page] [--report]
 
 Prints each check and ends with an error if one fails, so that a timer on the server can send an email."""
 
@@ -17,7 +17,7 @@ FAILED = ("stopped", "unverified")
 MOST_FAILED = 0.2     # of the questions in a day
 FEWEST = 5            # fewer questions than this say nothing about a rate
 SLOW = 30             # seconds, for the middle answer
-NEAR_CAP = 0.8        # of the spending limit
+NEAR_CAP = 0.9        # of the spending limit
 
 
 @dataclass
@@ -25,6 +25,7 @@ class Check:
     name: str
     ok: bool
     says: str
+    urgent: bool = True  # an urgent failure sends the email. The others wait on the Monitoring page
 
 
 def of_runs(runs: list[dict], reports: list[dict]) -> list[Check]:
@@ -33,11 +34,11 @@ def of_runs(runs: list[dict], reports: list[dict]) -> list[Check]:
     middle = statistics.median(times) if times else 0
     return [Check("Failed questions", len(runs) < FEWEST or bad / len(runs) <= MOST_FAILED, f"{bad} of {len(runs)} in the last day"),
             Check("Speed", len(times) < FEWEST or middle <= SLOW, f"{middle:.0f} seconds for the middle answer" if times else "no answers in the last day"),
-            Check("Answers reported as wrong", not reports, f"{len(reports)} in the last day")]
+            Check("Answers reported as wrong", not reports, f"{len(reports)} in the last day", urgent=False)]
 
 
 def of_spending(spent: float, limit: float) -> Check:
-    return Check("Model spending", spent < NEAR_CAP * limit, f"${spent:.2f} of ${limit:.2f}")
+    return Check("Model spending", spent < NEAR_CAP * limit, f"${spent:.2f} of ${limit:.2f}", urgent=spent >= limit)
 
 
 def checks(page: str | None = None) -> list[Check]:
@@ -67,8 +68,18 @@ def checks(page: str | None = None) -> list[Check]:
     return found
 
 
+def report(found: list[Check]) -> None:
+    """Tell AWS: 1 when nothing urgent is wrong. No news for 15 minutes also sets off the alarm."""
+    import boto3
+    healthy = all(c.ok or not c.urgent for c in found)
+    boto3.client("cloudwatch").put_metric_data(Namespace="ClaimsInsights", MetricData=[{"MetricName": "Healthy", "Value": int(healthy)}])
+
+
 def main() -> None:
-    found = checks(sys.argv[1] if len(sys.argv) > 1 else None)
+    page = [a for a in sys.argv[1:] if a != "--report"]
+    found = checks(page[0] if page else None)
+    if "--report" in sys.argv:
+        report(found)
     for c in found:
         print(f"{'ok  ' if c.ok else 'FAIL'}  {c.name}: {c.says}")
     sys.exit(0 if all(c.ok for c in found) else 1)

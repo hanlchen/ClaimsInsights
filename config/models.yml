@@ -14,6 +14,8 @@ prices:
   qwen.qwen3-235b-a22b-2507-v1:0: {input: 0.22, output: 0.88}
 
 limits:
+  questions_per_visit: 10   # these two count only when people sign in, not on your own Mac
+  questions_per_day: 100
   calls_per_question: 12
   steps_per_question: 5
   dollars_per_question: 0.25
