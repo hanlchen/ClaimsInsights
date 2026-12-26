@@ -86,13 +86,21 @@ def test_alerts():
     assert not health.of_spending(14, 15).urgent and health.of_spending(15, 15).urgent
 
 
-def test_only_an_urgent_problem_sends_the_email(monkeypatch):
+def test_only_an_urgent_problem_sends_the_email(monkeypatch, tmp_path):
+    """With the real AWS library, up to the network, and only the settings the server has."""
+    from botocore.client import BaseClient
+    for name in [n for n in os.environ if n.startswith("AWS_")]:
+        monkeypatch.delenv(name)
+    keys = tmp_path / "aws"
+    keys.write_text("[server]\naws_access_key_id = x\naws_secret_access_key = x\n")
+    for name, value in {"AWS_PROFILE": "server", "AWS_REGION": "us-east-2", "AWS_SHARED_CREDENTIALS_FILE": str(keys), "AWS_CONFIG_FILE": str(tmp_path / "none")}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr("boto3.DEFAULT_SESSION", None)
     sent = []
-    import boto3
-    monkeypatch.setattr(boto3, "client", lambda name: type("C", (), {"put_metric_data": lambda self, **k: sent.append(k["MetricData"][0]["Value"])})())
+    monkeypatch.setattr(BaseClient, "_make_api_call", lambda self, name, given: sent.append((self.meta.region_name, name, given["Namespace"], given["MetricData"][0]["Value"])))
     health.report([health.Check("a", True, ""), health.Check("b", False, "", urgent=False)])
     health.report([health.Check("a", False, "")])
-    assert sent == [1, 0]
+    assert sent == [("us-east-2", "PutMetricData", "ClaimsInsights", 1), ("us-east-2", "PutMetricData", "ClaimsInsights", 0)]
 
 
 def test_a_spending_record_that_cannot_be_opened_is_a_finding_and_not_a_crash(monkeypatch):

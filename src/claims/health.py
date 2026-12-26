@@ -72,16 +72,18 @@ def report(found: list[Check]) -> None:
     """Tell AWS: 1 when nothing urgent is wrong. No news for 15 minutes also sets off the alarm."""
     import boto3
     healthy = all(c.ok or not c.urgent for c in found)
-    boto3.client("cloudwatch").put_metric_data(Namespace="ClaimsInsights", MetricData=[{"MetricName": "Healthy", "Value": int(healthy)}])
+    boto3.client("cloudwatch", region_name=load_config()["region"]).put_metric_data(Namespace="ClaimsInsights", MetricData=[{"MetricName": "Healthy", "Value": int(healthy)}])
 
 
 def main() -> None:
     page = [a for a in sys.argv[1:] if a != "--report"]
     found = checks(page[0] if page else None)
-    if "--report" in sys.argv:
-        report(found)
     for c in found:
         print(f"{'ok  ' if c.ok else 'FAIL'}  {c.name}: {c.says}")
+    if "--report" in sys.argv:
+        report(found)
+        print("AWS has been told.")
+        return  # the alarm is what speaks now, so the timer's own run counts as done
     sys.exit(0 if all(c.ok for c in found) else 1)
 
 
