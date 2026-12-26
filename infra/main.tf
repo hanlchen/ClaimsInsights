@@ -175,6 +175,12 @@ resource "aws_cognito_user_pool" "people" {
   auto_verified_attributes = ["email"]
   admin_create_user_config {
     allow_admin_create_user_only = true # nobody can sign up on their own
+    # The standard email puts a full stop right after the password, which people then copy.
+    invite_message_template {
+      email_subject = "Your invitation to Claims Insights"
+      email_message = "You can now ask questions in Claims Insights, a demo with made-up healthcare data.<br><br>Page: ${local.page}<br><br>Sign in with: {username}<br><br>First password (works for 3 days):<br><br><b>{####}</b><br><br>You will choose your own password after that."
+      sms_message   = "Claims Insights: {username} {####}"
+    }
   }
   password_policy {
     minimum_length                   = 12
