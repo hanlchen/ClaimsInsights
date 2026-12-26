@@ -60,7 +60,7 @@ def metric_used(catalog: Catalog, sql: str, request: str, claimed: str = "") -> 
     """The approved metric this query works out, or "". Not left to the model: the request and the shape of the query count too."""
     named = [k for k, m in catalog.metrics.items() if _is_rate(m) and "part_of" not in m
              and re.search(rf"\b({re.escape(m['name'])}|{k})\b", request, re.I)]
-    if named:
+    if named and not re.search(r"\bmultipl\w+ (?:\w+ )?by (?!\d)|\btimes (?!\d)", request, re.I):  # a rate multiplied back is a total, not the rate
         return max(named, key=lambda k: len(catalog.metrics[k]["name"]))
     if _denial_shape(sqlglot.parse_one(sql, read="duckdb")):
         return "denial_rate"

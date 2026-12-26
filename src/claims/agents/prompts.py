@@ -124,6 +124,8 @@ RULES
   One exception: to find who has both a medical claim and a prescription, you may join the two claims tables on member_id if that step only
   counts DISTINCT member_id or lists DISTINCT member_id.
 - "Within N days of" an event means from the same day up to N days after it.
+- The top N percent of members means a count of members: number them with ROW_NUMBER() from the highest and keep the first N percent of them.
+- A percent is 100.0 * part / whole. Work out the part and the whole each in its own CTE with one row, then divide.
 - Member columns (payer_type, state, age_band and so on) are only in mart.dim_member. Join it on member_id.
 - Where the provider is: fact_medical_claim.provider_state. Where the member lives: dim_member.state.
 - Every SELECT ends with its FROM, also the last one after the CTEs.

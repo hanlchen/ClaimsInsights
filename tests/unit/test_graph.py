@@ -420,7 +420,7 @@ JOINED = custom("SELECT avg(f.service_units) AS value "
 @pytest.mark.parametrize("bad,why", [
     (custom("DROP VIEW mart.dim_member"), "Only SELECT"), (custom("SELECT * FROM raw.members"), "mart schema"),
     (custom("SELECT nope"), "not found"), (custom("SELECT 1 AS v"), "columns must be exactly"),
-    (custom(f"SELECT max(250.0) AS value {FROM}", unit="percent", kind="rate"), "between 0 and 100%"),
+    (custom(f"SELECT max(100.0 * 2.5) AS value {FROM}", unit="percent", kind="rate"), "between 0 and 100%"),
     (custom(f"SELECT avg(f.service_units) AS value {FROM} AND f.service_year = 2022"), "found nothing"),
     (JOINED.model_copy(update={"sql": JOINED.sql.format("mart.member_month mm ON mm.member_id = f.member_id")}), "repeats claims"),
     (JOINED.model_copy(update={"sql": JOINED.sql.format("mart.fact_pharmacy_claim p ON p.member_id = f.member_id")}), "repeats claims"),

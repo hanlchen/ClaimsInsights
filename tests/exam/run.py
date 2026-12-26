@@ -1,4 +1,4 @@
-"""The hosting test, with the real model: uv run python tests/exam/run.py [main|rewordings|extra] [times]
+"""The hosting test, with the real model: uv run python tests/exam/run.py [main|rewordings|fresh] [times]
 
 Scored by code against tests/answers/expected.yml. Written before the first full run.
 """
@@ -145,7 +145,7 @@ def go(job):
 
 if __name__ == "__main__":
     what, times = sys.argv[1] if len(sys.argv) > 1 else "main", int(sys.argv[2]) if len(sys.argv) > 2 else 1
-    words = yaml.safe_load(Path(__file__).with_name("rewordings.yml").read_text())
+    words = yaml.safe_load(Path(__file__).with_name(f"{what if what != 'main' else 'rewordings'}.yml").read_text())
     jobs = [(k, v["question"]) for k, v in E.items()] if what == "main" else [(k, q) for k, qs in words.items() for q in qs]
     for n in range(times):
         started = time.time()

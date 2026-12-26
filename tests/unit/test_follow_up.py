@@ -416,3 +416,84 @@ def test_two_groups_compared_come_with_their_gap():
     app = Assistant(model=object())
     step = app.calculate({"plan": plan(metrics=["medical_paid"], group_by=["state"], filters=[only("state", "OH", "TX")]), "steps": []}, None)["steps"][0]
     assert any(" than " in f.meaning for f in app._facts([step]))
+
+
+# ---------- numbers that were wrong before anything was written ----------
+
+def test_lists_joined_without_a_link_are_refused():
+    from claims import checks
+    from claims.safety.database import Database
+    db = Database()
+    head = ("WITH a AS (SELECT member_id, sum(paid_amount) AS c FROM mart.fact_medical_claim WHERE service_year = 2022 GROUP BY 1), "
+            "t AS (SELECT sum(c) AS c FROM a), b AS (SELECT c FROM a WHERE c > 5000) ")
+    with pytest.raises(checks.CheckFailed, match="without anything that links"):
+        checks.joins_are_linked(head + "SELECT 100.0 * sum(b.c) / sum(a.c) AS value FROM b, a", db)
+    for fine in ("SELECT 100.0 * sum(b.c) / any_value(t.c) AS value FROM b, t", "SELECT sum(a.c) AS value FROM a JOIN mart.dim_member m ON m.member_id = a.member_id",
+                 "SELECT sum(a.c) AS value FROM a JOIN mart.dim_member m USING (member_id) CROSS JOIN t",
+                 "SELECT sum(a.c) AS value FROM a, mart.dim_member m WHERE m.member_id = a.member_id"):
+        assert checks.joins_are_linked(head + fine, db) == "ok"
+
+
+def test_a_percent_is_out_of_100_and_a_top_percent_is_counted():
+    from claims import checks
+    with pytest.raises(checks.CheckFailed, match="100"):
+        checks.percent_is_out_of_100("SELECT 1.0 * a / b AS value FROM t", "percent")
+    assert checks.percent_is_out_of_100("SELECT 100.0 * a / b AS value FROM t", "percent") == "ok"
+    with pytest.raises(checks.CheckFailed, match="ROW_NUMBER"):
+        checks.top_percent_is_counted("SELECT percentile_disc(0.95) WITHIN GROUP (ORDER BY c) FROM t", "the top 5% of members")
+    assert checks.top_percent_is_counted("SELECT percentile_disc(0.95) WITHIN GROUP (ORDER BY c) FROM t", "the 95th percentile") == "not asked"
+
+
+def test_a_rate_multiplied_back_is_not_called_the_rate():
+    from claims import approved
+    app = Assistant(model=object())
+    assert approved.metric_used(app.catalog, "SELECT 1 AS value", "total_pmpm multiplied by member_months") == ""
+    assert approved.metric_used(app.catalog, "SELECT 1 AS value", "denial_rate, multiplied by 100") == "denial_rate"
+
+
+def test_the_ranking_comes_with_the_step_about_its_groups():
+    app = Assistant(model=object())
+    one = app.calculate({"plan": plan(metrics=["medical_paid"], group_by=["rendering_npi"], rank="highest", top=2), "steps": []}, None)["steps"]
+    npis = [str(r[0]) for r in one[0].result.rows]
+    two = app.calculate({"plan": plan(metrics=["claim_count"], group_by=["rendering_npi"], filters=[only("rendering_npi", *npis)]), "steps": one}, None)["steps"]
+    assert app._with_ranking([2], two) == [1, 2] and app._with_ranking([1], two) == [1]
+
+
+# ---------- comparisons worked out by code ----------
+
+def test_comparisons_match_the_table():
+    from claims import facts as F
+    rows = [("A", "F", 5.0), ("A", "M", 9.0), ("B", "F", 7.0), ("B", "M", 6.0), ("C", "F", 3.0), ("C", "M", 3.001)]
+    said = " ".join(F.comparisons([F.Measure("x", "Denial rate", "percent")], ["plan_type", "sex"], rows))
+    assert "higher for women than men in B." in said and "higher for men than women in A." in said and "same for women and men in C" in said and "widest gap was in A" in said
+    assert "in A" not in " ".join(F.comparisons([F.Measure("x", "Denial rate", "percent")], ["plan_type", "sex"], rows, {("A", "M")}))
+    assert F.comparisons([F.Measure("x", "Denial rate", "percent")], ["plan_type"], [("A", 1.0)]) == []
+
+
+def test_every_two_way_plain_answer_passes_its_own_check():
+    from claims import facts as F
+    app = Assistant(model=object())
+    for metric, groups in [("denial_rate", ["age_band", "network_status"]), ("total_pmpm", ["age_band", "sex"]), ("cost_per_claim", ["claim_type", "network_status"]),
+                           ("denial_rate", ["income_band", "network_status"]), ("er_visits_per_1000", ["payer_type", "sex"]), ("denial_rate", ["state"])]:
+        step = app.calculate({"plan": plan(metrics=[metric], group_by=groups), "steps": []}, None)["steps"][0]
+        facts = app._facts([step]); plain = app._plain(facts, [step], always=True)
+        assert F.problems_with(plain, facts, app._scope([step], "x"), app._labels([step])) == [], plain
+        assert "highest" in plain or len(step.result.rows) <= F.MOST_PLAIN
+
+
+def test_the_last_number_is_kept_and_broken_sentences_are_not():
+    from claims import facts as F
+    facts = [F.Fact("F1", "ER visits, A, F", "311.1", 0, ("A", "F"), measure="ER visits"), F.Fact("F2", "ER visits, A, M", "575.8", 0, ("A", "M"), measure="ER visits")]
+    assert F.link("In A, men had [F2], compared to women [F1].", facts) == "In A, men had [F2], compared to women ([F1])."
+    assert F.link("In A, men had [F2] and women have [F1].", facts).endswith("have [F1].")
+    check = lambda text: " ".join(F.problems_with(text, facts, F.Scope([2022], []), []))
+    assert "arithmetic" in check("In A, men were higher than women by [F2] minus [F1].")
+    assert "not complete" in check("In A, men had [F2] and women have.") and "not complete" in check("In A, men had ([F2] visits.")
+    assert "not higher" in check("In A, women had [F1], higher than men at [F2].") and check("In A, men had [F2], higher than women at [F1].") == ""
+
+
+def test_a_long_plain_answer_says_when_small_groups_were_left_out():
+    app = Assistant(model=object())
+    step = app.calculate({"plan": plan(group_by=["state"], filters=[only("payer_type", "medicaid")], years=[2023]), "steps": []}, None)["steps"][0]
+    facts = app._facts([step])
+    assert any(f.small for f in facts) and app._plain(facts, [step], always=True).startswith("Among the groups big enough to rank, ")

@@ -228,6 +228,9 @@ class Catalog:
                 return "Choose at least one metric, or use custom_sql."
             for m in plan.metrics:
                 if m not in self.metrics:
+                    if m in self.all_columns and (near := [k for k, x in self.metrics.items() if "expression" in x and re.search(rf"\b{m}\b", x["expression"])]):
+                        return (f"There is no metric called {m!r}, but {' and '.join(near[:4])} use{'s' if len(near) == 1 else ''} that column. "
+                                "If one of them is what was asked for, use it. If not, use custom_sql.")
                     return f"There is no metric called {m!r}. If the columns exist, use custom_sql."
             for column in plan.group_by + [f.column for f in plan.filters]:
                 for m in plan.metrics:

@@ -166,6 +166,12 @@ question -> Planner -> run_step (code SQL) or custom_sql (Analyst, checks, Check
 - **Plain fallback for every question** (Han, 2026-12-25): if the Writer's text fails twice, code's own plain sentences are shown, after the same check.
 - **More wording checks:** "most" and "highest" must be true within the step, a gap in one measure cannot be told as another, and a level cannot be told as a change.
 - **Cost** without "medical" always means medical plus pharmacy. Code refuses the wrong one.
+- **Comparisons are worked out by code** (Han, 2026-12-26): for a table split two ways, such as payer type and sex, code tells the Writer which side is
+  higher for each group. The model still writes the answer. On 12 test tables, false comparisons went from 3 to 0. GLM 5 alone still made 3.
+- **Custom SQL:** lists joined with nothing linking them are refused, a percent must be out of 100, and "top 10%" is a count of members.
+- **Plans:** code puts small slips right (a repeated filter, a missing second year) instead of refusing them. "Best" or "worst" gets a question back.
+- **Results on 2026-12-26 with Qwen3 235B:** 12 of 12 twice ($0.08 a run), 22 of 24 new rewordings (`tests/exam/fresh.yml`, $0.18), practice 35 of 35 ($0.27).
+  The first run of the 12 questions scored 9. The older rewordings scored 21 three times, and 18 once the answers were read.
 - **"Which year was highest, and why"** explains that year against the other year closest to it in cost.
 
 ## 3. Data model

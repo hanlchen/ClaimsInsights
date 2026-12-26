@@ -105,7 +105,7 @@ def test_no_test_question_is_in_the_prompts():
     def words(text):
         return re.findall(r"[a-z0-9]+", text.lower())
     text = " " + " ".join(w for v in vars(prompts).values() if isinstance(v, str) for w in words(v)) + " "
-    reworded = yaml.safe_load(Path("tests/exam/rewordings.yml").read_text())
+    reworded = {k: v + yaml.safe_load(Path("tests/exam/fresh.yml").read_text())[k] for k, v in yaml.safe_load(Path("tests/exam/rewordings.yml").read_text()).items()}
     asked = [(k, q["question"]) for k, q in EXPECTED.items() if isinstance(q, dict)] + [(k, q) for k, qs in reworded.items() for q in qs]
     for key, q in asked:
         if q:

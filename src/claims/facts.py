@@ -145,6 +145,15 @@ def plain_answer(steps: list[tuple[list[Fact], str, str, dict]]) -> str:
         ready = [f.say for f in facts if f.say]
         level = [f for f in facts if not f.say and f.direction == 0 and not f.meaning.startswith("Provider ")]
         rows = [f for f in level if f.measure in ("", name) or (not rank and not f.meaning.startswith("Number of"))]
+        if len(rows) > MOST_PLAIN and not rank:  # too many to read out, and the table has them all
+            value = lambda f: float(re.sub(r"[^\d.\-]", "", f.text) or 0)
+            big = sorted((f for f in rows if f.measure in ("", name) and not f.small and f.groups), key=value)
+            label = lambda f: ", ".join(f.groups)
+            if len(big) > 1:
+                among = "Among the groups big enough to rank, " if any(f.small for f in rows) else ""
+                said.append(f"{among}{label(big[-1])} had the highest {name.lower()}, at [{big[-1].id}]. {label(big[0])} had the lowest, at [{big[0].id}].")
+                said += ready
+                continue
         rows = rows[:MOST_PLAIN if len(rows) <= MOST_PLAIN else 3]
         for i, f in enumerate(rows):
             if any("LARGEST CONTRIBUTOR" in x.meaning for x in facts):
@@ -161,6 +170,39 @@ def plain_answer(steps: list[tuple[list[Fact], str, str, dict]]) -> str:
                 said.append(f"{re.sub(r' [(](?:TOO SMALL|HIGHEST|LOWEST)[^)]*[)]', '', f.meaning)}: [{f.id}].")
         said += ready
     return " ".join(said)
+
+
+SAY = {"F": "women", "M": "men", "In-Network": "in-network", "Out-of-Network": "out-of-network"}
+
+
+def comparisons(measures: list[Measure], group_by: list[str], rows: list[tuple], small: set = frozenset()) -> list[str]:
+    """Which side is higher, for a table split two ways where one side has two values, such as men and women. Worked out here, so the Writer
+    never has to read it off a table. small: groups too small to rank, which take no part."""
+    if len(group_by) != 2:
+        return []
+    said = []
+    for i, m in enumerate(measures):
+        for side in (0, 1):
+            two, other = {r[side] for r in rows}, {r[1 - side] for r in rows}
+            if len(two) != 2 or group_by[side] in ("year", "month") or not 1 < len(other) <= 12:
+                continue
+            a, b = sorted(two, key=str)
+            value = {(r[1 - side], r[side]): float(r[2 + i]) for r in rows
+                     if r[2 + i] is not None and tuple(group_label(k) for k in r[:2]) not in small}
+            both = [o for o in dict.fromkeys(r[1 - side] for r in rows) if (o, a) in value and (o, b) in value]
+            if not both:
+                continue
+            name = lambda x: SAY.get(group_label(x), group_label(x))
+            same = [o for o in both if show(value[o, a], m.unit) == show(value[o, b], m.unit)]
+            for x, y in ((a, b), (b, a)):
+                if up := [group_label(o) for o in both if o not in same and value[o, x] > value[o, y]]:
+                    said.append(f"{m.name} was higher for {name(x)} than {name(y)} in {'every group' if len(up) == len(both) == len(other) else ', '.join(up)}.")
+            if same:
+                said.append(f"{m.name} was the same for {name(a)} and {name(b)} in {', '.join(map(group_label, same))}.")
+            if len(both) > 1 and len(same) < len(both):
+                said.append(f"The widest gap was in {group_label(max(both, key=lambda o: abs(value[o, a] - value[o, b])))}.")
+            break
+    return said
 
 
 def gap_facts(measure: Measure, rows: list[tuple], n: int, rank: str, first: int) -> list[Fact]:
@@ -298,8 +340,18 @@ DOWN = re.compile(r"\b(down|offset\w*|partly|less|fewer|fell|fall\w*|decreas\w+|
 
 # Words that can come right before a number at the end of a sentence.
 BEFORE_A_NUMBER = set("was were is are be by to of at with had has from and or only just about than paid cost averaged "
-                      "averaging reached reaching totaled totaling for exactly nearly versus vs between rose fell up down "
+                      "averaging have having see sees saw average averages pay pays costs reached reaching totaled totaling for exactly nearly versus vs between rose fell up down "
                       "increased decreased dropped contributed contributing contributes represented representing represents accounted hit stood equaled reads read showed shows got gets added adding offset saving".split())
+
+
+def _belongs(before: str, ids: list[str], facts: list[Fact]) -> bool:
+    """Whether the number after these words is the number of the group they end with, such as "compared to women"."""
+    f = next((f for f in facts if f.id == ids[0]), None)
+    tail = " ".join(before.split()[-3:])
+    if len(ids) != 1 or not f or f.direction or before.split()[-1:] and before.split()[-1].lower() in BEFORE_A_NUMBER:
+        return False
+    year = re.search(r"\b(20\d\d)$", tail)
+    return any(names_group(tail, g) for g in f.groups) or bool(year and year[1] in f.meaning)
 
 
 def link(text: str, facts: list[Fact]) -> str:
@@ -321,7 +373,9 @@ def link(text: str, facts: list[Fact]) -> str:
                 sentence = re.sub(typed, f"[{f.id}]", sentence)
         # An ID tacked on the end like a footnote, as in "Texas was higher than Ohio [F3]."
         end = re.search(r"([\w'%-]*)\s*((?:\[F\d+\]\s*)+)([.!?]?)$", sentence)
-        if end and end[1].lower() not in BEFORE_A_NUMBER and "," not in sentence[max(0, end.start(2) - 2):end.start(2)]:
+        if end and sentence[:end.start(2)].rstrip()[-1:] != "(" and _belongs(sentence[:end.start(2)], re.findall(r"F\d+", end[2]), facts):
+            sentence = f"{sentence[:end.start(2)].rstrip()} ({end[2].strip()}){end[3]}"  # "than women [F9]" is the number for women
+        elif end and end[1].lower() not in BEFORE_A_NUMBER and "," not in sentence[max(0, end.start(2) - 2):end.start(2)]:
             sentence = sentence[:end.start(2)].rstrip() + end[3]
         if re.search(r"\w", sentence):
             done.append(sentence)
@@ -389,6 +443,8 @@ def _not_the_most(sentence: str, facts: list[Fact]) -> list[str]:
     return found
 
 
+CUT_OFF = re.compile(r"\b(?:have|has|had|and|the|of|at|to|than|with|from|by|versus|vs|was|were|is|are|represented|compared|minus|for|in)\s*[.!?]$", re.I)
+COMPARED = re.compile(r"\[(F\d+)\][^\[\]]{0,40}?\b(higher|more|above|greater|lower|less|fewer|below)\b(?: than)?[^\[\]]{0,30}?\[(F\d+)\]", re.I)
 VAGUE = re.compile(r"\b(?:others?|rest|remaining)\b.*\b(?:between|rang\w+|within|lower|higher|similar|close)\b", re.I)
 RANKS = re.compile(r"\b(highest|lowest|top|leads?|led|most|least|best|worst|first|last|ranged?|ranging|above all|followed by)\b", re.I)
 
@@ -442,6 +498,8 @@ def problems_with(text: str, facts: list[Fact], plan: Scope, labels: list[str], 
         found.append("The answer field itself must give the main number, written like [F1].")
     if cause := CAUSAL.search(rest):
         found.append(f"Do not say or suggest a cause ({cause.group(0)!r}). Only say how the numbers changed, and use 'contributed' only where a fact does.")
+    if re.search(r"\]\s*(?:minus|plus|times|divided)\b|\b(?:minus|plus|times)\s*\[", text, re.I):
+        found.append("Do not do arithmetic with facts. Use the fact that gives the difference, or leave it out.")
     last_provider = ""
     for sentence in re.split(r"(?<=[.!?])\s+", text):
         # "This provider" is clear when the sentence itself names none and the one before it named exactly one.
@@ -456,6 +514,13 @@ def problems_with(text: str, facts: list[Fact], plan: Scope, labels: list[str], 
             found.append("Do not describe the other groups without their numbers. Leave that sentence out.")
         if "[F" not in sentence and re.search(r"\bnot (?:available|provided|included|shown|given|in the (?:data|results?))\b|\bno data\b", sentence, re.I):
             found.append("Do not say that something is missing. Code tells the user what could not be answered.")
+        if sentence.count("(") != sentence.count(")") or CUT_OFF.search(sentence):
+            found.append(f"This sentence is not complete: {sentence!r}. Finish it or leave it out.")
+        for a, way, b in COMPARED.findall(sentence):
+            if (known[a].measure, known[a].direction, known[b].direction) == (known[b].measure, 0, 0) and known[a].step == known[b].step:
+                x, y = (float(re.sub(r"[^\d.\-]", "", known[u].text) or 0) for u in (a, b))
+                if (x <= y) if re.search("higher|more|above|greater", way, re.I) else (x >= y):
+                    found.append(f"{a} is not {way.lower()} than {b}. Check which one is larger.")
         used_here = [known[u] for u in re.findall(r"\[(F\d+)\]", sentence)]
         if RANKS.search(sentence) and (small := next((f for f in used_here if f.small), None)):
             found.append(f"{' '.join(small.groups)} is too small to rank, so do not call it highest or lowest. Rank only the groups that are not marked as too small.")

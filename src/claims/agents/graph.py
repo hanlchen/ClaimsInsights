@@ -375,7 +375,7 @@ class Assistant:
                 if tries >= 2 and "reads the column for it" in problem:
                     return {**update, "status": "unverified"}
                 return refuse(problem)
-            used = sorted({p.step for p in plan.parts if p.step})
+            used = self._with_ranking(sorted({p.step for p in plan.parts if p.step}), steps)
             asks_why = [p for p in plan.parts if not p.step and ASKS_CAUSE.search(p.part) and p.decline_detail != "fraud"]
             unanswered = [self._why_not(p) for p in plan.parts if not p.step and p not in asks_why]
             if ASKS_CAUSE.search(question) and not any(x.is_why for x in steps if x.number in {p.step for p in plan.parts}) \
@@ -416,6 +416,17 @@ class Assistant:
             return {**update, "current": Step(len(steps) + 1, plan, "custom calculation"), "problem": "", "retries": 0}
         return update
 
+    @staticmethod
+    def _with_ranking(used: list[int], steps: list[Step]) -> list[int]:
+        """A step about the groups that an earlier ranking found needs that ranking too: it says why they were chosen, and by how much."""
+        for x in steps:
+            if x.number in used or x.problem or not x.plan.rank or len(x.plan.group_by) != 1:
+                continue
+            found = {str(r[0]) for r in x.result.rows}
+            if any(y.number in used and y.number > x.number and f.column == x.plan.group_by[0] and set(f.values) <= found for y in steps for f in y.plan.filters):
+                used = sorted([*used, x.number])
+        return used
+
     def _needs_other_columns(self, plan: Plan) -> bool:
         """Whether a request picks members or claims by something the approved metric has no column for, such as a drug."""
         text = plan.custom_request
@@ -441,6 +452,10 @@ class Assistant:
         if plan.action == "run_step":  # a reason is the same thing as its code, one for one
             plan.group_by = ["denial_code" if c == "denial_reason" else c for c in plan.group_by]
             plan.filters = [f for f in plan.filters if not self.catalog.needless_filter(plan, f)]
+            # "The most expensive year" is about the total. A cost per member is only used when it is asked for.
+            if plan.group_by == ["year"] and not re.search(r"\b(per|each member|every member|average|pmpm|member|monthly)\b", question.split("(You asked:")[0], re.I):
+                whole = {"total_pmpm": "total_cost", "medical_pmpm": "medical_paid", "pharmacy_pmpm": "pharmacy_paid"}
+                plan.metrics = [whole.get(m, m) for m in plan.metrics]
         if set(plan.metrics) & CHANGES.keys():
             if len(set(plan.years)) == 1 and plan.base_year in YEARS:
                 plan.years = sorted({*plan.years, plan.base_year})  # both years were named, one of them only as the base
@@ -683,6 +698,9 @@ class Assistant:
         look = {
             "fraud labels": lambda: checks.fraud_only_counted(sql, plan.group_by),
             "joins repeat no claims": lambda: checks.joins_repeat_no_claims(sql, self.db),
+            "joins are linked": lambda: checks.joins_are_linked(sql, self.db),
+            "percent": lambda: checks.percent_is_out_of_100(sql, reply.unit),
+            "top percent": lambda: checks.top_percent_is_counted(sql, question),
             "claim statuses": lambda: f"as the approved definition of {self.catalog.metrics[metric]['name']} says" if metric
             else checks.right_statuses(sql, checks.about_statuses(question, plan.custom_request), self.db),
             "group names": lambda: checks.readable_groups(sql),
@@ -796,7 +814,19 @@ class Assistant:
             end = len(self._facts(used[: i + 1], among=used))
             steps.append((facts[start:end], used[i].measures[0].name, used[i].plan.rank, used[i].providers))
             start = end
-        return F.plain_answer(steps)
+        return " ".join([F.plain_answer(steps), *self._compared_in_words(used)]).strip()
+
+    def _compared_in_words(self, used: list[Step]) -> list[str]:
+        """Which side is higher, worked out by code (chosen by Han, 2026-12-26)."""
+        said = []
+        for x in used:
+            if x.is_why or not x.result:
+                continue
+            rule = self.catalog.config["rules"]["small_group"]
+            small = {k for k, v in x.sizes.items() if v.is_small(rule)} if x.measures[0].unit not in ("dollars", "claims") else set()
+            found = F.comparisons(x.measures[:2], x.plan.group_by, x.result.rows, small)
+            said += [f"Step {x.number}, {x.about}: {f}" for f in found] if len(used) > 1 else found
+        return said
 
     def _facts(self, used: list[Step], among: list[Step] | None = None) -> list[F.Fact]:
         """One numbered list over all steps. If two steps hold the same measure for different members or years,
@@ -856,6 +886,8 @@ class Assistant:
                    + "\n\nFACTS\n" + "\n".join(f"[{f.id}] {f.meaning} = {f.text}" for f in facts))
         if plain := self._plain(facts, used, bool(ASKS_CAUSE.search(state["question"]))):
             message += "\n\nPLAIN ANSWER (checked. Keep what it says and its fact IDs. You may only make it read better)\n" + plain
+        if compared := self._compared_in_words(used):
+            message += "\n\nCOMPARISONS (worked out by code and correct. Use these for any statement about which side is higher, and give the numbers from the facts)\n" + "\n".join(compared)
         if caveats := self._caveats(used):
             message += "\n\nWARNINGS (shown to the user separately)\n" + "\n".join(caveats)
         if state.get("unanswered"):

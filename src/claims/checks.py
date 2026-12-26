@@ -134,6 +134,53 @@ def joins_repeat_no_claims(sql: str, db: Database) -> str:
     return "ok" if checked else "no joins on claims"
 
 
+def joins_are_linked(sql: str, db: Database) -> str:
+    """Two lists joined with nothing to link them pair every row with every other row, which multiplies the totals.
+    A single row, such as a grand total, may be joined that way."""
+    tree = sqlglot.parse_one(sql, read="duckdb")
+    steps = tree.args.get("with_") or tree.args.get("with")
+    prefix = steps.sql(dialect="duckdb") + " " if steps else ""
+    for select in tree.find_all(exp.Select):
+        joins = select.args.get("joins")
+        if not joins:
+            continue
+        origin = select.args.get("from_") or select.args.get("from")
+        sources = [origin.this] + [j.this for j in joins]
+        linked = {x.alias_or_name.lower() for j in joins if j.args.get("using") for x in (origin.this, j.this)}
+        where = select.args.get("where")
+        for on in [j.args.get("on") for j in joins] + [where and where.this]:
+            for eq in on.find_all(exp.EQ, exp.GT, exp.GTE, exp.LT, exp.LTE, exp.NullSafeEQ) if on else []:
+                tables = {c.table.lower() for c in eq.find_all(exp.Column)}
+                if len(tables) > 1:
+                    linked |= tables
+        loose = [x for x in sources if x.alias_or_name.lower() not in linked]
+        many = [x for x in loose if isinstance(x, exp.Table)
+                and len(db.run(f"{prefix}SELECT 1 FROM {x.sql(dialect='duckdb', comments=False).split(' AS ')[0]} LIMIT 2").rows) > 1]
+        if len(many) + bool(linked) > 1:
+            raise CheckFailed(f"{' and '.join(x.name for x in many)} joined without anything that links the rows, so every row is repeated and totals are wrong. "
+                              "Add up each list in its own step first, so that each gives one row.")
+    return "ok"
+
+
+def percent_is_out_of_100(sql: str, unit: str) -> str:
+    """A share such as 0.22 must not be shown as 0.22%."""
+    if unit == "percent" and not any(x.is_number and float(x.this) == 100 for x in sqlglot.parse_one(sql, read="duckdb").find_all(exp.Literal)):
+        raise CheckFailed("The unit is percent, so multiply the share by 100.0.")
+    return "ok" if unit == "percent" else "not a percent"
+
+
+TOP_PERCENT = re.compile(r"\b(?:top|bottom|highest|lowest|costliest|cheapest|(?:most|least) \w+)[ -]+(\d{1,2})(?:%| percent\b)", re.I)
+
+
+def top_percent_is_counted(sql: str, question: str) -> str:
+    """The top 10% of 500 members is 50 members. A cut-off value can let in one more."""
+    asked = TOP_PERCENT.search(question)
+    if asked and re.search(r"\b(?:percentile_\w+|quantile\w*)\s*\(", sql, re.I):
+        raise CheckFailed(f"For the top {asked.group(1)}%, number the members with ROW_NUMBER() from the highest and keep those where the number is at most "
+                          f"{asked.group(1)}% of how many there are. Do not use a percentile as a cut-off.")
+    return "ok" if asked else "not asked"
+
+
 MEMBER_NUMBERS = {"age", "hcc_risk_score", "n_chronic_conditions"}
 MEMBER_MONEY = {"member_deductible", "member_copay", "member_coinsurance", "member_oop"}
 MONEY = {"billed_amount", "allowed_amount", "paid_amount", "cob_amount"} | MEMBER_MONEY

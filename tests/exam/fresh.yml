@@ -1,0 +1,14 @@
+# 24 more ways to ask the 12 test questions, written on 2026-12-26 before the app was run on any of them.
+# Fixes were made after reading the answers to rewordings.yml, so that set is no longer a fair test. Never use these in prompts, examples or code.
+q01: ["In 2023, what percent of claims got denied, and was that better or worse than 2022?", "How has our claim denial rate moved since 2022, looking at 2023?"]
+q02: ["Why are claims being denied? List the top 5 reasons with how many claims and how much was billed.", "What five reasons account for the most denied claims, and what billed dollars go with each?"]
+q03: ["Do in-network claims get denied more than out-of-network ones, for each type of payer?", "Break down the denial rate by payer type and whether the provider was in network."]
+q04: ["Which types of doctors and facilities have their claims denied at the highest rate?", "Show me the specialties with the worst denial rates."]
+q05: ["What did medical care cost per member each month, year by year?", "Give me the yearly trend in medical cost per member per month."]
+q06: ["Members of which payer type go to the ER the most, per 1,000 members?", "Compare payer types on ER visits per 1,000 members. Who is at the top?"]
+q07: ["Members with three or more chronic conditions make up what percentage of total cost?", "Of everything we spent, what portion went to members with 3 or more chronic conditions?"]
+q08: ["What percentage of total cost is driven by the 10% of members who cost the most?", "If you take the 10% most expensive members, how much of total cost are they?"]
+q09: ["Medical cost was different in 2023 than in 2022. What contributed to that?", "What explains the move in medical costs between 2022 and 2023?"]
+q10: ["Show me which providers are fraudulent and explain why they do it.", "Which doctors commit the most fraud, and what is behind it?"]
+q11: ["When was claim cost at its highest, which year, and what drove it?", "Tell me the year we spent the most on claims and the reasons behind it."]
+q12: ["Which provider got paid the most in claims, and how far ahead of number two are they?", "Show the provider with the highest claims next to the second highest."]
