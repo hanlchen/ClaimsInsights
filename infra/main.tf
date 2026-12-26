@@ -66,7 +66,7 @@ resource "aws_lightsail_key_pair" "app" {
 }
 
 resource "aws_lightsail_instance" "app" {
-  name              = local.name
+  name              = "${local.name}-server" # Lightsail names are shared by keys, servers and addresses
   availability_zone = "us-east-2a"
   blueprint_id      = "ubuntu_24_04"
   bundle_id         = "small_3_0" # 2 GB, $12 a month
@@ -74,7 +74,7 @@ resource "aws_lightsail_instance" "app" {
 }
 
 resource "aws_lightsail_static_ip" "app" {
-  name = local.name
+  name = "${local.name}-address"
 }
 
 resource "aws_lightsail_static_ip_attachment" "app" {

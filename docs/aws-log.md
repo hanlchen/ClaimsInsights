@@ -23,3 +23,9 @@ Ten identical requests each, asking for a reply in a fixed JSON format. Prices a
 | Nova 2 Lite | rejects the JSON setting | - | $0.30 / $2.50 |
 
 This tests the reply format only, not whether the SQL is right. Total cost: about one cent.
+
+## 2026-12-25: first `terraform apply` stopped after 11 of 18 resources
+
+- **Error:** `InvalidInputException: Some names are already in use: claims-insights`, for the Lightsail server and the fixed address.
+- **Cause:** in Lightsail, keys, servers and addresses may not share a name. The key was created first and took it. `validate` and `plan` do not check this.
+- **Fix:** the server is now `claims-insights-server` and the address `claims-insights-address`. The 11 resources already created, including the database, stay as they are.
