@@ -215,7 +215,9 @@ dependencies = [
     { name = "pydantic" },
     { name = "pyyaml" },
     { name = "sqlglot" },
+    { name = "starlette" },
     { name = "streamlit", extra = ["auth"] },
+    { name = "uvicorn" },
 ]
 
 [package.dev-dependencies]
@@ -232,7 +234,9 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2,<3" },
     { name = "pyyaml", specifier = ">=6,<7" },
     { name = "sqlglot", specifier = ">=30,<31" },
+    { name = "starlette", specifier = ">=1,<2" },
     { name = "streamlit", extras = ["auth"], specifier = ">=1.50,<2" },
+    { name = "uvicorn", specifier = ">=0.50,<1" },
 ]
 
 [package.metadata.requires-dev]

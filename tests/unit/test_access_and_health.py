@@ -53,6 +53,12 @@ def test_the_log_file_leaves_out_test_runs(tmp_path):
     assert len((tmp_path / "runs.jsonl").read_text().splitlines()) == 2
 
 
+def test_the_pages_daily_limit_leaves_out_programs_that_use_the_api(tmp_path):
+    log = Runs(tmp_path / "runs.jsonl")
+    log.add(ROW, "local"), log.add(ROW, "api:ann")
+    assert log.today() == 1 and len(log.since(1)[0]) == 2
+
+
 def test_an_answer_is_not_lost_when_the_log_is_down(tmp_path):
     log = Runs(tmp_path / "runs.jsonl")
     log.address = f"postgresql://nobody@/claims?host={tmp_path}"

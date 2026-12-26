@@ -44,7 +44,7 @@ CHANGED = re.compile(r"\b(?:chang(?:e|ed|es|ing)|trend\w*|rose|risen|rise|fell|f
 TOGETHER = re.compile(r"\b(?:combined|together|in total|altogether)\b", re.I)
 
 
-AHEAD = ThreadPoolExecutor(max_workers=4, thread_name_prefix="writer")
+AHEAD = ThreadPoolExecutor(max_workers=50, thread_name_prefix="writer")
 KEEP_ANSWERS = 200
 NO_MONEY = "The budget for the AI model has been used up, so I cannot answer new questions for now."
 BUSY = "The AI model cannot be reached right now, so I have no answer. Please try again in a minute."
@@ -165,6 +165,7 @@ class Answer:
     requests: list[dict] = field(default_factory=list)  # the settings of each step used, for the next follow-up
 
     run_id: str = ""            # its row in the run log
+    stopped_by: str = ""        # for "stopped": limit, budget, or busy (worth another try later)
 
     def before(self) -> Before:
         """What a follow-up to this answer needs."""
@@ -217,7 +218,7 @@ class Assistant:
         try:
             self._use_newest_data()
         except QueryFailed as e:
-            answer = Answer("stopped", f"The data cannot be read right now, so I have no answer. {e}", question=state["question"])
+            answer = Answer("stopped", f"The data cannot be read right now, so I have no answer. {e}", question=state["question"], stopped_by="busy")
             self._save(state["question"], answer, usage)
             return answer
         key = f"{self.version} " + " ".join(state["question"].lower().split())
@@ -238,12 +239,13 @@ class Assistant:
             else:
                 answer = self._finish(self._graph(usage, trace, progress).invoke(state, {"recursion_limit": 80}))
         except LimitReached as e:
-            answer = Answer("stopped", f"{e} I stopped without a checked answer.")
+            answer = Answer("stopped", f"{e} I stopped without a checked answer.", stopped_by="limit")
         except (OverBudget, LedgerError, ModelFailed) as e:
             # A visitor gets a plain message. The reason is for whoever runs the app.
             logging.warning("Stopped: %s", e)
             hosted = self.who not in ("", "local")
-            answer = Answer("stopped", (NO_MONEY if isinstance(e, OverBudget) else BUSY) if hosted else str(e))
+            answer = Answer("stopped", (NO_MONEY if isinstance(e, OverBudget) else BUSY) if hosted else str(e),
+                            stopped_by="busy" if isinstance(e, ModelFailed) else "budget")
         answer.calls, answer.dollars = usage.calls, usage.dollars
         answer.question, answer.read_as = state["question"], read_as
         answer.seconds, answer.trace = round(time.monotonic() - started, 1), trace

@@ -11,7 +11,9 @@ dependencies = [
     "pydantic>=2,<3",
     "pyyaml>=6,<7",
     "sqlglot>=30,<31",
+    "starlette>=1,<2",  # these two already came with streamlit. The API uses them directly
     "streamlit[auth]>=1.50,<2",
+    "uvicorn>=0.50,<1",
 ]
 
 [project.scripts]
@@ -21,6 +23,8 @@ claims-publish = "claims.publish:main"
 claims-update = "claims.update:main"
 claims-health = "claims.health:main"
 claims-ask = "claims.cli:main"
+claims-api = "claims.api:main"
+claims-worker = "claims.worker:main"
 claims-sql = "claims.sql_cli:main"
 
 [dependency-groups]

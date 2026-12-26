@@ -79,11 +79,11 @@ class Runs:
         return ([r for r in self._recent(self.file, start) if r.get("who")], self._recent(self.reports, start))
 
     def today(self) -> int:
-        """How many questions were asked on the page in the last 24 hours."""
+        """How many questions were asked on the page in the last 24 hours. Programs that use the API have their own limits."""
         if self.address:
             with self._connect() as con:
-                return con.execute("SELECT count(*) FROM ops.run WHERE at >= %s AND who <> ''", (now() - timedelta(days=1),)).fetchone()[0]
-        return len(self.since(1)[0])
+                return con.execute("SELECT count(*) FROM ops.run WHERE at >= %s AND who <> '' AND who NOT LIKE 'api:%%'", (now() - timedelta(days=1),)).fetchone()[0]
+        return sum(not r["who"].startswith("api:") for r in self.since(1)[0])
 
     @staticmethod
     def _recent(path: Path, start: datetime) -> list[dict]:

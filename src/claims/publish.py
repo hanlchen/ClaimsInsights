@@ -13,7 +13,7 @@ import duckdb
 import psycopg
 from psycopg import sql as S
 
-from claims import data_catalog
+from claims import data_catalog, queue
 from claims.runs import LOGGER, SETUP
 from claims.safety.database import DATABASE, Database
 from claims.safety.sql_guard import ALLOWED_VIEWS
@@ -32,7 +32,10 @@ def _prepare(con) -> None:
     con.execute(S.SQL("ALTER ROLE {} CONNECTION LIMIT 20").format(S.Identifier(READER)))
     if not con.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (LOGGER,)).fetchone():
         con.execute(S.SQL("CREATE ROLE {} LOGIN").format(S.Identifier(LOGGER)))  # may add to the run log and read it, and nothing else
-    for line in SETUP:
+    if not con.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (queue.QUEUER,)).fetchone():
+        con.execute(S.SQL("CREATE ROLE {} LOGIN").format(S.Identifier(queue.QUEUER)))  # may use the queue of the API, and nothing else
+    con.execute(S.SQL("ALTER ROLE {} CONNECTION LIMIT 20").format(S.Identifier(queue.QUEUER)))
+    for line in (*SETUP, *queue.SETUP):
         con.execute(line)
     con.execute("REVOKE ALL ON SCHEMA public FROM PUBLIC")
     con.execute(S.SQL("REVOKE TEMPORARY ON DATABASE {} FROM PUBLIC").format(S.Identifier(con.info.dbname)))

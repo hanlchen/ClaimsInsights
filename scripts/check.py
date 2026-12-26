@@ -24,7 +24,7 @@ def together(jobs: dict[str, tuple[list[str], dict]]) -> dict[str, tuple[int, st
 
 def main() -> None:
     started, bad = time.time(), []
-    file_only = {k: v for k, v in os.environ.items() if k not in ("CLAIMS_DATABASE_URL", "CLAIMS_LOG_URL")}
+    file_only = {k: v for k, v in os.environ.items() if k not in ("CLAIMS_DATABASE_URL", "CLAIMS_LOG_URL", "CLAIMS_QUEUE_URL", "CLAIMS_OWNER_URL")}
     on = {"local file": file_only} | ({"PostgreSQL": dict(os.environ)} if os.environ.get("CLAIMS_DATABASE_URL") else {})
     for name, (code, out) in together({f"tests on {where}, part {i}": (["-m", "pytest", "-q", *part], env)
                                        for where, env in on.items() for i, part in enumerate(PARTS, 1)}).items():

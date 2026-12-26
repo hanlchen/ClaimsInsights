@@ -286,6 +286,24 @@ The plan must end after the hosted week does. Command 4 shows that Lightsail ans
 | Monitoring | An admin page, a "Looks wrong" button, and `claims-health`, which ends with an error when a check fails |
 | Release | `scripts/check.py --scored` must say "Ready to release". GitHub runs the same tests on each push once there is a GitHub copy |
 
+### API, queue and workers (2026-12-26)
+
+```
+program -> API (saves the question, gives an id at once) -> ops.queue in PostgreSQL <- workers -> Assistant.ask() -> answer saved in the row
+```
+
+| Part | How it works |
+|---|---|
+| API | `src/claims/api.py`. Each program has its own key and daily limit, and sees only its own questions. Only the key's fingerprint is kept |
+| Queue | `src/claims/queue.py`. No SQS: the rows are needed anyway, and PostgreSQL holds them easily. The caller with the fewest questions in progress goes first |
+| Workers | `src/claims/worker.py`. `--workers N` sets how many questions are answered at once. More copies may run. A stop lets each finish its question |
+| A worker disappears | After 5 minutes without a sign of life the question goes to another worker, 3 tries at most. A late answer from the first is refused |
+| The AI is too busy | The question goes back with a pause of 10, 20, 40, 80 seconds, 5 tries at most, and that worker rests too, so the load falls |
+| Same question again | Waits while it is being answered, then gets the same answer free. This memory is per worker program and is lost when it stops |
+| Money | Every call still passes the $15 limit. When it is used up, questions fail at once and are not tried again |
+
+Not done: hosting it (needs a yes, a service on the server and a password for `claims_queue`), workers on several servers (the spending record must first move to PostgreSQL), and removing old rows from the queue.
+
 Known limit: after new data is taken into use, the locked expected answers belong to the old data, so their tests fail until new ones are worked out and approved.
 
 ## 6. Repo layout

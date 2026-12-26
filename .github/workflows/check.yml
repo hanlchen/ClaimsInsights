@@ -32,5 +32,7 @@ jobs:
         run: |
           CLAIMS_OWNER_URL=postgresql://claims_owner@localhost:5432/claims uv run claims-publish
           echo "CLAIMS_DATABASE_URL=postgresql://claims_reader@localhost:5432/claims" >> "$GITHUB_ENV"
+          echo "CLAIMS_OWNER_URL=postgresql://claims_owner@localhost:5432/claims" >> "$GITHUB_ENV"
+          echo "CLAIMS_QUEUE_URL=postgresql://claims_queue@localhost:5432/claims" >> "$GITHUB_ENV"
           echo "CLAIMS_LOG_URL=postgresql://claims_logger@localhost:5432/claims" >> "$GITHUB_ENV"
       - run: uv run pytest -q ${{ matrix.part.tests }}

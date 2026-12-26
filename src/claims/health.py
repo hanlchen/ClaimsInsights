@@ -2,6 +2,7 @@
 
 Prints each check and ends with an error if one fails, so that a timer on the server can send an email."""
 
+import os
 import statistics
 import sys
 import urllib.error
@@ -10,6 +11,7 @@ from dataclasses import dataclass
 
 from claims.agents.model import load_config
 from claims.ledger import Ledger, LedgerError
+from claims.queue import Queue
 from claims.runs import Runs
 from claims.safety.database import Database, QueryFailed
 
@@ -59,6 +61,16 @@ def checks(page: str | None = None) -> list[Check]:
         found.append(of_spending(ledger.spent(), ledger.limit))
     except (LedgerError, OSError) as e:
         found.append(Check("Model spending", False, f"the record cannot be used: {e}"))
+    if os.environ.get("CLAIMS_QUEUE_URL"):
+        try:
+            queue = Queue(connections=1)
+            try:
+                n = queue.counts()
+                found.append(Check("The queue", not queue.stuck(), f"{n.get('waiting', 0)} waiting, {n.get('working', 0)} being answered"))
+            finally:
+                queue.close()
+        except Exception as e:
+            found.append(Check("The queue", False, f"cannot be read: {type(e).__name__}"))
     if page:
         try:
             with urllib.request.urlopen(f"{page.rstrip('/')}/_stcore/health", timeout=10) as r:
