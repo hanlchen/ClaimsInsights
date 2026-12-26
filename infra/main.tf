@@ -187,8 +187,15 @@ resource "aws_cognito_user_pool" "people" {
 }
 
 resource "aws_cognito_user_pool_domain" "people" {
-  domain       = var.sign_in_name
-  user_pool_id = aws_cognito_user_pool.people.id
+  domain                = var.sign_in_name
+  user_pool_id          = aws_cognito_user_pool.people.id
+  managed_login_version = 2 # the older screens ignore prompt=login, so signing out would not ask for the password again
+}
+
+resource "aws_cognito_managed_login_branding" "page" {
+  user_pool_id                = aws_cognito_user_pool.people.id
+  client_id                   = aws_cognito_user_pool_client.page.id
+  use_cognito_provided_values = true
 }
 
 resource "aws_cognito_user_pool_client" "page" {

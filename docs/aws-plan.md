@@ -8,7 +8,7 @@ Status: **waiting for Han's approval. Nothing has been created.** The files are 
 |---|---|---|
 | Server | Lightsail, 2 GB, Ubuntu, `us-east-2`, with a fixed address | $2.71 |
 | Database | PostgreSQL 17 on RDS, smallest size, 20 GB, encrypted, not reachable from the internet | $3.22 |
-| Sign-in | Amazon Cognito, by invitation only | $0 expected. Price still to be checked |
+| Sign-in | Amazon Cognito, by invitation only | $0: free up to 10,000 users a month |
 | Alerts | One CloudWatch alarm and one SNS email topic | $0 to about $0.10 |
 | Budget alert | Email at $5 and $10, before credits, for Lightsail and RDS | $0 |
 | AWS user for the server | May call the one model and report its health. Nothing else | $0 |
@@ -38,6 +38,7 @@ Browser --HTTPS, sign-in--> Lightsail server (Caddy, app) --private--> RDS Postg
 
 ## Good to know
 
+- On the server, the sign-in settings must include `client_kwargs = { prompt = "login" }`, so that signing in again after signing out asks for the password. To be tested on the server.
 - The sign-in client's secret will be in the local Terraform state file. Git ignores that file. Do not share it.
 - **Not tested yet:** whether the Free plan allows each part, Cognito with this page (sign-in was tested with a stand-in service), and PostgreSQL 17 (local tests ran on 14).
 - The scripts that install the app on the server are written after A9, because they can only be tested there.
