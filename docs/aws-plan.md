@@ -1,6 +1,6 @@
 # AWS plan for A9
 
-Status: **approved by Han (A9) and created on 2026-12-25** (18 resources). Delete date: **2027-01-01**. The app is installed with `scripts/hosted.py`.
+Status: approved by Han (A9), created on 2026-12-25 (18 resources), and **deleted by 2026-12-26**. Nothing that costs money is left. To bring it back, see "Down and up again" below.
 
 ## What it creates
 

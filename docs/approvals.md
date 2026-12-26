@@ -25,3 +25,10 @@ Hosting choices (2026-12-25): Han chose PostgreSQL on Amazon RDS for the claims,
 | A9 | 2026-12-25 | The AWS plan and cost in `docs/aws-plan.md`: about $6 for 7 days, plus the model | Han runs `plan` and `apply` himself. Delete date: 7 days after `apply` |
 
 GitHub (2026-12-25): Han approved a private copy, so that the tests run on every push.
+
+| Approval | Date | What | Notes |
+|---|---|---|---|
+| A10 | not given | Sharing the hosted app | The app was taken down before it was shared |
+| A11 | 2026-12-26 | Han asked for the AWS setup to be deleted, and it is gone | Checked read-only on 2026-12-26: no server, address, disk, snapshot, database, database backup, sign-in list, alarm, email topic, budget, AWS user or network rule of this project is left. The free account-wide network link (`peer-vpc`) is still on. 39 hosted questions are saved in `logs/hosted/` |
+
+API, queue and workers (2026-12-26): Han asked for them. Built and tested on the Mac only.
