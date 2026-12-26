@@ -298,6 +298,15 @@ def days_run_forward(sql: str, question: str) -> str:
     return "from the same day to the days after"
 
 
+def age_limit(question: str, text: str) -> str | None:
+    """"Over 40" leaves out members who are exactly 40, and an age band such as 40-49 does not. text: the query, or the columns filtered on."""
+    limit = re.search(r"\b(?:over|above|older than) (\d{1,3})\b(?! (?:days?|claims?|dollars|%))", question, re.I)
+    if not limit or "age_band" not in text or re.search(r"\bage bands?\b", question, re.I):
+        return None
+    return (f"Age bands include members who are exactly {limit.group(1)}. Use custom_sql with dim_member.age > {limit.group(1)} "
+            "instead of age_band. If an approved metric is needed, use its formula there.")
+
+
 def name_the_value(sql: str, columns: int) -> str:
     """The last column is the value. If the model forgot to name it, name it."""
     tree = sqlglot.parse_one(sql, read="duckdb")

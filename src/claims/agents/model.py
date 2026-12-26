@@ -97,17 +97,18 @@ class BedrockModel:
     def ask(self, agent: str, system: str, message: str, reply_type: type[BaseModel], usage: Usage) -> BaseModel:
         """One reply in the given format. A reply that breaks the format is asked for once more."""
         problem = ""
-        for _ in range(2):
-            text, stop = self._call(agent, system, message + problem, reply_type, usage)
+        for again in (False, True):
+            # At temperature 0 this model sometimes fills its reply with blank space, and would do so again. A little variation avoids that.
+            text, stop = self._call(agent, system, message + problem, reply_type, usage, 0.3 if again else 0.0)
             try:
                 if stop != "end_turn":
                     raise ValueError(f"reply stopped early ({stop})")
                 return reply_type.model_validate(json.loads(text))
             except (ValueError, ValidationError) as e:
-                problem = f"\n\nYour last reply could not be used: {str(e)[:300]}\nReply again with every field."
+                problem = f"\n\nYour last reply could not be used: {str(e)[:300]}\nReply again with every field, as JSON on one line without extra spaces."
         raise ModelFailed(f"The {agent} did not return a usable reply.")
 
-    def _call(self, agent, system, message, reply_type, usage) -> tuple[str, str]:
+    def _call(self, agent, system, message, reply_type, usage, temperature=0.0) -> tuple[str, str]:
         import botocore.exceptions as aws
 
         a = self.config["agents"][agent]
@@ -128,7 +129,7 @@ class BedrockModel:
                     modelId=a["model"],
                     system=[{"text": system}],
                     messages=[{"role": "user", "content": [{"text": message}]}],
-                    inferenceConfig={"maxTokens": a["max_tokens"], "temperature": 0.0},
+                    inferenceConfig={"maxTokens": a["max_tokens"], "temperature": temperature},
                     outputConfig={"textFormat": {"type": "json_schema", "structure": {"jsonSchema": {
                         "name": reply_type.__name__.lower(), "schema": schema}}}},
                 )

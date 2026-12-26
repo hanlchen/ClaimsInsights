@@ -601,7 +601,7 @@ def test_small_groups_are_flagged_in_custom_results(run):
 def test_a_number_in_the_name_must_come_from_the_question(run):
     named = GOOD.model_copy(update={"name": "units within 30 days"})
     say = SAY.model_copy(update={"answer": "The average within 30 days was [F1]."})
-    assert run(UNITS, named, OK, say, question="Average units within 30 days?").status == "answered"
+    assert run(UNITS, named, OK, say, question="Average units within 30 days, 2021?").status == "answered"
     assert "no number that is not in the question" in run(UNITS, named, GOOD, OK, SAY).script.sent[2][2]
 
 

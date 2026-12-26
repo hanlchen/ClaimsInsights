@@ -14,13 +14,14 @@ os.environ["LANGSMITH_TRACING"] = os.environ["LANGCHAIN_TRACING_V2"] = "false"  
 
 from langgraph.graph import END, START, StateGraph  # noqa: E402
 
-from claims import facts as F  # noqa: E402
+from claims import facts as F, follow_up  # noqa: E402
 from claims import approved, checks, metrics, providers, why  # noqa: E402
 from claims.agents import prompts  # noqa: E402
 from claims.agents.model import BedrockModel, LimitReached, ModelFailed, Usage, load_config  # noqa: E402
 from claims.build_sql import grouped, metric_sql  # noqa: E402
 from claims.ledger import LedgerError, OverBudget  # noqa: E402
 from claims.lineage import CannotTrace, claims_behind  # noqa: E402
+from claims.follow_up import Before, Restated  # noqa: E402
 from claims.plan import CHANGES, DATA_RULES, FUTURE, MONEY_WORDS, PERIOD_QUESTION, WHY, Catalog, Part, Plan, Strict  # noqa: E402
 from claims.safety.database import Database, QueryFailed, Result  # noqa: E402
 from claims.safety.sql_guard import UnsafeSQL, check, without_spare_bracket, views_used, without_order  # noqa: E402
@@ -33,6 +34,7 @@ ASKS_CAUSE = re.compile(r"\b(why|caus\w+|drove|driv(es|ing|en|ers?))\b", re.I)
 COUNT_WORDS = "two|three|four|five|six|seven|eight|nine|ten"
 KEEP_FOR_WRITER = 2  # model calls held back, so a long question can still be answered with what it has
 MAX_QUESTION = 1000
+KEPT = {"action", "metrics", "custom_request", "years", "group_by", "filters", "rank", "top", "base_year"}  # what a follow-up starts from
 
 
 class SQLReply(Strict):
@@ -112,6 +114,7 @@ class State(TypedDict, total=False):
     problem: str          # why its SQL has to be written again
     retries: int
     facts: list
+    follow: tuple         # what the user typed as a follow-up, and the question before it
     draft: WriterReply
     dropped_points: list
     draft_problem: str
@@ -142,6 +145,13 @@ class Answer:
     dollars: float = 0.0
     seconds: float = 0.0
     trace: list[dict] = field(default_factory=list)
+    question: str = ""          # the full question that was worked on
+    read_as: str = ""           # for a follow-up: the full question it was read as
+    requests: list[dict] = field(default_factory=list)  # the settings of each step used, for the next follow-up
+
+    def before(self) -> Before:
+        """What a follow-up to this answer needs."""
+        return Before(self.question, " ".join([self.text, *self.points]), self.rows[:10], self.requests)
 
 
 @dataclass
@@ -168,7 +178,9 @@ class Assistant:
 
     # ---------- entry point ----------
 
-    def ask(self, question: str, earlier: Asked | None = None, progress: Callable[[str], None] = lambda s: None) -> Answer:
+    def ask(self, question: str, earlier: Asked | None = None, progress: Callable[[str], None] = lambda s: None,
+            before: Before | None = None) -> Answer:
+        """earlier: this is the reply to a question the app asked. before: this may be a follow-up to the last answer."""
         started = time.monotonic()
         usage = Usage(calls=earlier.calls, dollars=earlier.dollars) if earlier else Usage()
         trace: list[dict] = []
@@ -176,9 +188,17 @@ class Assistant:
         state: State = {"question": question, "retries": 0, "rewrites": 0, "plan_tries": 0, "steps": []}
         if earlier:
             state["question"] = (f"{earlier.question}\n(You asked: {earlier.clarification}\nThe user replied: {question})")
+        read_as = ""
         try:
+            if question and before and not earlier:
+                progress("Reading the follow-up")
+                read_as, problem = self._read_follow_up(question, before, usage, trace)
+                if read_as:
+                    state |= {"question": read_as, "follow": (question, before)}
             if not question:
                 answer = Answer("clarify", "What would you like to know?")
+            elif before and not earlier and problem:
+                answer = Answer("clarify", "I am not sure what to change from your last question. Could you write it as a full question?")
             else:
                 answer = self._finish(self._graph(usage, trace, progress).invoke(state, {"recursion_limit": 80}))
         except LimitReached as e:
@@ -186,9 +206,24 @@ class Assistant:
         except (OverBudget, LedgerError, ModelFailed) as e:
             answer = Answer("stopped", str(e))
         answer.calls, answer.dollars = usage.calls, usage.dollars
+        answer.question, answer.read_as = state["question"], read_as
         answer.seconds, answer.trace = round(time.monotonic() - started, 1), trace
         self._save(state["question"], answer, usage)
         return answer
+
+    def _read_follow_up(self, said: str, before: Before, usage: Usage, trace: list) -> tuple[str, str]:
+        """The follow-up as a full question, or "" when it is a new question. The second value says why it could not be read."""
+        message = (f"EARLIER QUESTION\n{as_data(before.question)}\n\nHOW IT WAS WORKED OUT\n{as_data(before.requests)}\n\n"
+                   f"ANSWER\n{as_data(before.answer)}\n{as_data(before.rows)}\n\nNEW MESSAGE\n{as_data(said)}")
+        problem = ""
+        for _ in range(2):
+            more = f"\n\nYour last reply was refused.\nReply: {reply.model_dump_json()}\nReason: {problem}\nWrite it again." if problem else ""
+            reply = self.model.ask("planner", prompts.RESTATE, message + more, Restated, usage)
+            problem = follow_up.problem(self.catalog, said, reply, before) or ""
+            trace.append({"step": "follow_up", "said": said, "kind": reply.kind, "read_as": reply.question, "problem": problem})
+            if not problem:
+                return (reply.question.strip()[:MAX_QUESTION] if reply.kind == "follow_up" else ""), ""
+        return "", problem
 
     # ---------- graph ----------
 
@@ -268,6 +303,12 @@ class Assistant:
         if steps and steps[-1].problem == NOTHING and not with_result:
             return {"plan_problem": "", "status": "declined", "message": f"{NOTHING} So the answer is none."}
         message = f"QUESTION\n{as_data(question)}"
+        if limit := checks.age_limit(question, "age_band"):
+            message += f"\n\nNOTE\n{limit}"
+        if "follow" in state and state["follow"][1].requests:
+            said, before = state["follow"]
+            message += (f"\n\nTHE QUESTION BEFORE IT WAS WORKED OUT LIKE THIS\n{as_data(before.requests)}\nThe user then said {as_data(said)}. "
+                        "Keep these settings, except for what that changes.")
         if steps:
             message += "\n\nSTEPS DONE\n" + "\n\n".join(self._for_planner(x) for x in steps)
             message += ("\n\nNo more steps can be run. Use the action finish now." if out_of_room else
@@ -282,24 +323,32 @@ class Assistant:
         update = {"plan": plan, "plan_problem": "", "plan_tries": tries}
 
         def refuse(problem: str) -> dict:
-            if tries < 2:
+            if tries < 2 or (tries == 2 and problem != state.get("plan_problem")):  # a third try only if the second got somewhere
                 return {**update, "plan_problem": problem}
             return {**update, **self._end_with(with_result, state, plan)}
 
         if out_of_room and plan.action != "finish":
             return {**update, **self._end_with(with_result, state, plan)}
+        show_change_first = tries == 1 and plan.action == "decline" and not steps and WHY.search(question) and not FUTURE.search(question) \
+            and (plan.decline_detail in ("no_cause", "prediction") or plan.decline_reason != "data_rule")
+        named_value = plan.decline_reason == "not_in_data" and plan.decline_detail and plan.decline_detail.lower() in question.lower()
+        if show_change_first and not named_value:
+            return refuse("Show how the number changed first: run a step for the measure the user named, by year. Then finish, with step 0, data_rule and no_cause "
+                          "for the part that asks why.")
         for p in [plan, *plan.parts]:  # "not in the data" is about something the user named, such as a drug
+            if (p.step or ASKS_CAUSE.search(p.part)) if isinstance(p, Part) else (with_result and ASKS_CAUSE.search(question)):
+                continue  # answered, or asks why, which has its own reason
             words = re.findall(r"\w+", p.decline_detail.lower())
             if p.decline_reason == "not_in_data" and not (words and all(w in question.lower() for w in words)):
                 return refuse("not_in_data is only for a value the user named. Write it in decline_detail in the user's own words.")
-        if problem := self.catalog.problem_with(plan) or self.catalog.not_what_was_asked(plan, question) or self.catalog.wrong_state(plan, question):
+        if problem := self.catalog.problem_with(plan) or self.catalog.not_what_was_asked(plan, question) or self.catalog.wrong_state(plan, question) \
+                or checks.age_limit(question, " ".join(f.column for f in plan.filters)):
             return refuse(problem)
-        if tries == 1 and not steps and (problem := self.catalog.listed_in_request(plan)) and not self._needs_other_columns(plan):  # advice, so it is given only once
+        if "follow" in state and not steps and (problem := follow_up.changed_more(self.catalog, *state["follow"], plan)):
             return refuse(problem)
-        if tries == 1 and plan.action == "decline" and not steps and WHY.search(question) and not FUTURE.search(question) \
-                and (plan.decline_detail in ("no_cause", "prediction") or plan.decline_reason != "data_rule"):
-            return refuse("Show how the number changed first: run a step for the measure the user named, by year. Then finish, with step 0, data_rule and no_cause "
-                          "for the part that asks why.")
+        if tries == 1 and not steps and (problem := self.catalog.listed_in_request(plan)) and not self._needs_other_columns(plan) \
+                and not checks.age_limit(question, "age_band"):  # advice, so it is given only once
+            return refuse(problem)
         if tries == 1 and plan.action == "finish" and steps and WHY.search(question) and MONEY_WORDS.search(question) \
                 and not any(x.is_why for x in steps):
             return refuse("The question asks why a cost changed. Run a why_ metric as a step for that part, if two years are compared.")
@@ -307,7 +356,8 @@ class Assistant:
         no_cause = f"I could not answer the part that asks why. Reason: {DATA_RULES['no_cause']}."
         named = {p.step for p in plan.parts if p.step}
         if plan.action in ("decline", "finish") and not named and with_result and ASKS_CAUSE.search(question) \
-                and "no_cause" in {plan.decline_detail, *(p.decline_detail for p in plan.parts)} \
+                and ("no_cause" in (details := {plan.decline_detail, *(p.decline_detail for p in plan.parts)})
+                     or (not MONEY_WORDS.search(question) and "fraud" not in details)) \
                 and not self.catalog.amount_left_out(question, [x.sql for x in steps if x.number in with_result]):
             # The change has been measured, and only the reason for it cannot be known. So show the change.
             return {**update, "plan": plan.model_copy(update={"action": "finish"}), "used": with_result, "unanswered": [no_cause]}
@@ -345,7 +395,8 @@ class Assistant:
             if not plan.years and "2021" not in ask:
                 ask += " " + PERIOD_QUESTION
             return {**update, "status": "clarify", "message": ask}
-        if not plan.years:  # decided by code: the app never picks a period
+        nobody_said = not steps and "(You asked:" not in question and not follow_up.PERIOD.search(question)
+        if not plan.years or nobody_said:  # decided by code: the app never picks a period
             return {**update, "status": "clarify", "message": PERIOD_QUESTION}
         if any(plan.same_work(x.plan) for x in steps):
             again = "That step has already been run. Use its result, run a different step, or finish."
@@ -379,7 +430,7 @@ class Assistant:
         single = {f.column for f in plan.filters if f.op != "in" or len(f.values) == 1}
         single |= {"year"} if len(plan.years) == 1 else set()
         if providers.COLUMN in plan.group_by and plan.action == "run_step":
-            single.add("provider_specialty")  # a provider has one, and it is shown anyway
+            single |= {"provider_specialty", providers.STATE}  # a provider has one, and it is shown anyway
         plan.group_by = [c for c in plan.group_by if c not in single]
         if not plan.group_by:
             plan.rank = ""
@@ -609,6 +660,8 @@ class Assistant:
                 done[name] = run()
             except checks.CheckFailed as e:
                 wrong.append(str(e))
+        if bands := checks.age_limit(question, sql):
+            wrong.append(bands)
         asked = {f.column for f in plan.filters} | set(plan.group_by)
         if providers.STATE in asked and providers.STATE not in sql and "dim_provider" not in sql:
             wrong.append("The step is about where the provider is, so use fact_medical_claim.provider_state, not dim_member.state.")
@@ -736,7 +789,8 @@ class Assistant:
             facts += F.why_facts(x.splits, name, x.plan.base_year, year, first + len(facts))
             return facts
         facts += F.build(x.measures, x.plan.group_by, x.result.rows, x.sizes, first + len(facts),
-                         x.about if len(every) > 1 else "", tuple(must), F.MAX_FACTS // len(every))
+                         x.about if len(every) > 1 else "", tuple(must), F.MAX_FACTS // len(every),
+                         self.catalog.config["rules"]["small_group"])
         facts += F.gap_facts(x.measures[0], x.result.rows, len(x.groups), x.plan.rank, first + len(facts))
         facts += F.provider_facts(x.providers, [str(r[0]) for r in x.result.rows] if x.groups[:1] == [providers.COLUMN] else [],
                                   first + len(facts))
@@ -785,6 +839,9 @@ class Assistant:
         phrases = [f"{w} {n}" for w, n in re.findall(r"\b(top|bottom|first|highest|lowest) (\d{1,2})\b", question, re.I)]
         # So may the user's own "two providers" or "3 states".
         phrases += re.findall(rf"\b(?:{COUNT_WORDS}|\d{{1,2}}) [a-z]+\b", question, re.I)
+        # And the user's own age limit, such as "over 40".
+        phrases += re.findall(r"\b(?:(?:over|under|above|below|aged?|(?:older|younger) than|at least|at most) \d{1,3}|\d{1,3} (?:or|and) (?:older|over|younger|under))\b",
+                              question, re.I)
         phrases += [x.lower() for x in phrases]
         return F.Scope(sorted({y for x in used for y in x.plan.years}), [f for x in used for f in x.plan.filters],
                        tuple(F.named_groups(self.catalog, question)), tuple(phrases))
@@ -917,12 +974,13 @@ class Assistant:
         details = [self._details(x) for x in used]
         return Answer("answered", F.fill(d.answer, facts), [F.fill(p, facts) for p in d.points], s.get("unanswered", []),
                       self._caveats(used), "" if bad else F.fill(d.next_question, facts),
-                      [{"reason": x.plan.reason, "about": x.about, **y} for x, y in zip(used, details)], **details[-1])
+                      [{"reason": x.plan.reason, "about": x.about, **y} for x, y in zip(used, details)], **details[-1],
+                      requests=[x.plan.model_dump(include=KEPT) for x in used])
 
     def _save(self, question: str, answer: Answer, usage: Usage):
         self.log.parent.mkdir(parents=True, exist_ok=True)
         row = {"id": uuid.uuid4().hex, "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-               "question": question, **asdict(answer), "model_calls": usage.log,
+               **asdict(answer), "question": question, "model_calls": usage.log,
                "input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens}
         with open(self.log, "a") as f:
             f.write(json.dumps(row, default=str) + "\n")

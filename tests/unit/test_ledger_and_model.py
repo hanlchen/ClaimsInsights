@@ -153,3 +153,16 @@ def test_an_expired_sign_in_costs_nothing_but_a_timeout_counts_in_full(ledger):
     with pytest.raises(ModelFailed):
         model(ledger, ReadTimeoutError(endpoint_url="x")).ask("planner", "s", "m", Reply, Usage())
     assert ledger.spent() > before
+
+
+def test_a_blank_reply_is_asked_for_again_with_some_variation(monkeypatch):
+    from pydantic import BaseModel
+    from claims.agents.model import BedrockModel, Usage
+
+    class Reply(BaseModel):
+        word: str
+
+    used, replies = [], [(" \n \n", "max_tokens"), ('{"word": "yes"}', "end_turn")]
+    model = BedrockModel.__new__(BedrockModel)
+    monkeypatch.setattr(model, "_call", lambda *a: used.append(a[-1]) or replies.pop(0), raising=False)
+    assert model.ask("planner", "", "", Reply, Usage()).word == "yes" and used == [0.0, 0.3]

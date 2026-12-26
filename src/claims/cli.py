@@ -29,6 +29,8 @@ def render(a: Answer) -> str:
         where = f" in step {' and '.join(map(str, custom))}" if many else ""
         free = [i for i in custom if not a.steps[i - 1]["checks"].get("claim statuses", "").startswith("as the approved")]
         out.append(f"CUSTOM CALCULATION{where} ({'no approved definition' if free else 'approved definition, for a group you chose'})")
+    if a.read_as:
+        out.insert(0, f"I read this as: {a.read_as}")
     out += [a.text] + a.unanswered
     if a.points:
         out.append("\n".join(f"- {p}" for p in a.points))
@@ -62,18 +64,23 @@ def main():
     def progress(s):
         print(f"  {s}...", file=sys.stderr)
 
-    a = assistant.ask(args.question, progress=progress)
-    first = args.question
-    while a.status == "clarify" and sys.stdin.isatty():
-        print(a.text)
-        reply = input("> ").strip()
-        if not reply:
+    question, before = args.question, None
+    while question:
+        a = assistant.ask(question, progress=progress, before=before)
+        while a.status == "clarify" and sys.stdin.isatty():
+            print(a.text)
+            reply = input("> ").strip()
+            if not reply:
+                break
+            a = assistant.ask(reply, Asked(a.question, a.text, a.calls, a.dollars), progress)
+        if args.trace:
+            for t in a.trace:
+                print(json.dumps(t, indent=2, default=str))
+        print("\n" + render(a))
+        if a.status == "stopped" or not sys.stdin.isatty():
             break
-        a = assistant.ask(reply, Asked(first, a.text, a.calls, a.dollars), progress)
-    if args.trace:
-        for t in a.trace:
-            print(json.dumps(t, indent=2, default=str))
-    print("\n" + render(a))
+        before = a.before() if a.status != "clarify" else before
+        question = input("\nAsk a follow-up or a new question, or press Enter to finish\n> ").strip()
 
 
 if __name__ == "__main__":

@@ -203,6 +203,9 @@ class Catalog:
                     return f"There is no metric called {m!r}. If the columns exist, use custom_sql."
             for column in plan.group_by + [f.column for f in plan.filters]:
                 for m in plan.metrics:
+                    if column == "member_id" and not plan.rank:
+                        return ("Metrics have no member_id. To count members, use custom_sql with an empty group_by, and "
+                                "say in custom_request to count distinct members and which ones.")
                     if column in ("claim_id", "rx_claim_id", "member_id"):
                         return (f"Metrics have no {column}. Use the action custom_sql for this step, with group_by [{column!r}], the same rank, "
                                 "top, years and filters, and the amount to rank by in custom_request.")
@@ -213,14 +216,17 @@ class Catalog:
             if not plan.custom_request.strip():
                 return "Say in custom_request what to calculate."
             found = FINDS_ONE.search(plan.custom_request)
-            if found and not plan.group_by and not COUNTS.search(plan.custom_request):
-                return (f"To return {found.group(1)}, put {found.group(1)} in group_by, and set rank and top. "
+            if found and not plan.group_by and not COUNTS.search(plan.custom_request) \
+                    and not re.search(r"\b(rate|average|mean|percent\w*|share|total|sum|ratio)\b", plan.custom_request, re.I):
+                return (f"Keep the action custom_sql. To return {found.group(1)}, put {found.group(1)} in group_by, and set rank and top. "
                         "The amount to rank by is then the value.")
             for g in plan.group_by:
                 if not re.fullmatch(r"[a-z][a-z0-9_]{0,40}", g) or g == "value":
                     return f"{g!r} is not a usable group name. Use lower case letters and underscores."
             for f in plan.filters:
                 if f.column not in self.all_columns:
+                    if f.column in self.metrics:
+                        return f"{f.column} is a metric, not a column to filter on. Leave filters empty and say the condition in custom_request."
                     return f"There is no column {f.column!r}."
         if plan.rank and not plan.group_by:
             return "To rank, say in group_by what to rank."
@@ -262,6 +268,8 @@ class Catalog:
             return None
         if "member_months" in plan.metrics and not re.search(r"\bmonths?\b", question, re.I):
             return "Member months are not a number of members. Use custom_sql to count different members."
+        if "rendering_npi" in plan.group_by and not plan.rank and re.search(r"\bhow many (?:different |distinct |unique )?providers\b", question, re.I):
+            return "To count providers, use custom_sql with an empty group_by, and say in custom_request to count distinct rendering_npi."
         if set(plan.metrics) & CHANGES.keys():
             return None
         if re.search(r"\bhighest claims\b", question, re.I) and plan.metrics == ["claim_count"]:

@@ -11,7 +11,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from itertools import pairwise
 
-from claims.plan import Catalog, Filter
+from claims.plan import PLACE, Catalog, Filter
 from claims.checks import GroupSize, group_label
 
 MAX_FACTS = 60
@@ -26,6 +26,7 @@ class Fact:
     groups: tuple[str, ...] = ()  # the groups this number belongs to, without the period
     covers: tuple[str, ...] | None = None  # the columns its step was split or filtered by. None: not known, as for custom SQL
     measure: str = ""  # the name of what it measures, so that two measures are not swapped
+    small: bool = False  # a rate or average of a group too small to rank
     say: str = ""  # a ready sentence with this fact, for the plain answer that code writes
 
 
@@ -61,7 +62,8 @@ class Measure:
 
 
 def build(measures: list[Measure], group_by: list[str], rows: list[tuple], sizes: dict[tuple, GroupSize],
-          first: int = 1, about: str = "", must_name: tuple[str, ...] = (), most: int = MAX_FACTS) -> list[Fact]:
+          first: int = 1, about: str = "", must_name: tuple[str, ...] = (), most: int = MAX_FACTS,
+          rule: dict | None = None) -> list[Fact]:
     """about: the filters and period behind these numbers. must_name: what a sentence has to name besides the group,
     because another step holds the same measure for something else."""
     facts: list[Fact] = []
@@ -83,7 +85,22 @@ def build(measures: list[Measure], group_by: list[str], rows: list[tuple], sizes
     for i, m in enumerate(measures):
         values = {r[:n]: None if r[n + i] is None else float(r[n + i]) for r in rows}
         for key, value in values.items():
-            add(f"{m.name}, {label(key)}", show(value, m.unit), 0, groups(key))
+            size = sizes.get(tuple(group_label(k) for k in key))
+            room = len(facts) < most
+            small = bool(rule and size and size.is_small(rule) and groups(key)
+                         and (m.unit in ("percent", "days") or " per " in m.unit))  # not for counts, such as one member's visits
+            add(f"{m.name}, {label(key)}" + (" (TOO SMALL TO RANK: never call it highest or lowest)" if small else ""), show(value, m.unit), 0, groups(key))
+            if small and room:
+                facts[-1].small = True
+
+        # When some groups are too small to rank, say which ones are first and last among the rest.
+        plain = [f for f in facts if f.measure == m.name and f.direction == 0 and not f.small and f.groups]
+        if any(f.small for f in facts) and not timed and len(plain) > 1:
+            by_size = [f for f in plain if values.get(next(k for k in values if tuple(group_label(x) for x in k) == f.groups[:n])) is not None]
+            by_size.sort(key=lambda f: values[next(k for k in values if tuple(group_label(x) for x in k) == f.groups[:n])])
+            if len(by_size) > 1:
+                by_size[-1].meaning += " (HIGHEST of the groups big enough to rank)"
+                by_size[0].meaning += " (LOWEST of the groups big enough to rank)"
 
         if "year" in group_by:
             at = group_by.index("year")
@@ -120,7 +137,8 @@ def plain_answer(steps: list[tuple[list[Fact], str, str, dict]]) -> str:
     said = []
     for facts, name, rank, who in steps:
         ready = [f.say for f in facts if f.say]
-        rows = [f for f in facts if not f.say and f.direction == 0 and not f.meaning.startswith("Provider ")][:3]
+        rows = [f for f in facts if not f.say and f.direction == 0 and not f.meaning.startswith("Provider ")
+                and (not rank or f.measure in ("", name))][:3]
         for i, f in enumerate(rows):
             if any("LARGEST CONTRIBUTOR" in x.meaning for x in facts):
                 break
@@ -163,9 +181,9 @@ def provider_facts(everyone: dict, shown: list[str], first: int, most: int = 5) 
         add(npi, "cost per claim", show(p.cost_per_claim, "dollars"))
         cost = found[-1]
         if p.specialty_providers > 1:
-            add(npi, f"average cost per claim of all {p.specialty} providers", show(p.specialty_cost_per_claim, "dollars"))
-            found[-1].say = f"Provider {npi} averaged [{cost.id}] per claim, against [{found[-1].id}] for all {p.specialty} providers."
-            add(npi, "by dollars paid, ranked", f"{'first' if p.specialty_rank == 1 else f'number {p.specialty_rank}'} of {p.specialty_providers} {p.specialty} providers")
+            add(npi, f"average cost per claim of all {p.specialty} providers, in every state", show(p.specialty_cost_per_claim, "dollars"))
+            found[-1].say = f"Provider {npi} averaged [{cost.id}] per claim, against [{found[-1].id}] for all {p.specialty} providers in every state."
+            add(npi, "by dollars paid, ranked", f"{'first' if p.specialty_rank == 1 else f'number {p.specialty_rank}'} of {p.specialty_providers} {p.specialty} providers in every state")
     if shown:
         lead = [p for p in everyone.values() if p.claims_rank == 1]
         for p in lead[:2]:
@@ -332,6 +350,10 @@ def named_groups(catalog: Catalog, text: str) -> list[tuple[str, str]]:
             and (re.search(rf"\b(?:{ONLY_AS[c, v]})\b", text, re.I) if (c, v) in ONLY_AS else names_group(text, v))]
 
 
+VAGUE = re.compile(r"\b(?:others?|rest|remaining)\b.*\b(?:between|rang\w+|within|lower|higher|similar|close)\b", re.I)
+RANKS = re.compile(r"\b(highest|lowest|top|leads?|led|most|least|best|worst|first|last|ranged?|ranging|above all|followed by)\b", re.I)
+
+
 def _swapped(sentence: str, facts: list[Fact]) -> list[str]:
     """Numbers told as another measure, as in "416 decided claims" when 416 were denied. Each number is matched with the
     words right after it, or else the last measure named before it. Only words that belong to one measure count."""
@@ -388,6 +410,14 @@ def problems_with(text: str, facts: list[Fact], plan: Scope, labels: list[str], 
             for group in known[u].groups:
                 if group != meant and not names_group(sentence, group):
                     found.append(f"{u} is the number for {group!r}. Name {group!r} in the same sentence, or use another fact.")
+        if "[F" not in sentence and VAGUE.search(sentence):
+            found.append("Do not describe the other groups without their numbers. Leave that sentence out.")
+        used_here = [known[u] for u in re.findall(r"\[(F\d+)\]", sentence)]
+        if RANKS.search(sentence) and (small := next((f for f in used_here if f.small), None)):
+            found.append(f"{' '.join(small.groups)} is too small to rank, so do not call it highest or lowest. Rank only the groups that are not marked as too small.")
+        # A provider is compared with its specialty everywhere, so that number must not be told as the one for a state.
+        if any("in every state" in f.meaning for f in used_here) and (m := re.search(rf"\bproviders (?:in|from) (?!every|all)({PLACE})\b", sentence, re.I)):
+            found.append(f"The comparison covers providers in every state, not only {m.group(1)}.")
         found += _swapped(sentence, facts)
         # A number for all claims must not be told as the number for inpatient claims.
         for column, value in plan.named:

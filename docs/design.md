@@ -150,6 +150,16 @@ question -> Planner -> run_step (code SQL) or custom_sql (Analyst, checks, Check
 - **Spending:** Han approved the full $10 on 2026-12-25. It stays the hard cap.
 - **"Within N days of"** means from the same day up to N days after it (Han, 2026-12-25).
 
+### Follow-ups (version 2, step 5, 2026-12-25)
+
+- **How it works:** the Planner first writes the follow-up as a full question, using the last question, its settings and its answer. The user sees it as "I read this as: ...". It is one small extra call, not a new agent.
+- **Only that part changes:** code compares the full question with the last one. A dropped group, a changed period or a name nobody mentioned is refused. When the follow-up only names a group or a year, the plan must also match the last one in everything else.
+- **New questions** go through exactly as typed. If a follow-up cannot be read after two tries, the app asks for a full question.
+- **Period:** the last period is kept. If nobody has named one, the app asks.
+- **Memory:** only the last question and answer, and only while the terminal session is open.
+- **Small groups:** a rate or average of a group that is too small to rank cannot be called highest or lowest in the text either.
+- **Age limits:** "over 65" leaves out members who are exactly 65, so it uses age and not age bands.
+
 ## 3. Data model
 
 | Layer | Contents |
