@@ -29,7 +29,7 @@ You are building a multi-agent system that lets a user ask plain-English questio
 | Hosting | One AWS Lightsail server (2 GB, about $12 a month) for one week, set up with Terraform, then deleted |
 | LLM (proposed, Han approves in A1) | Claude Haiku 5.5 (`claude-haiku-5-5`) for every agent. Move only the SQL Analyst to Claude Sonnet 5.6 (`claude-sonnet-5-6`) if tests show it is needed. Set the model per agent in one config file |
 | Model API budget (proposed) | $10 total, hard cap |
-| AWS account | Han's existing account, on the AWS Free plan, shared with his CompanyKnowledgeAssistant project |
+| AWS account | Han's existing account, on the AWS Free plan, shared with another project of his |
 | AWS region | `us-east-2` (Ohio), the region AWS assigned to the account |
 | AWS budget (proposed) | About $3 expected for the week, paid from sign-up credit if enough is left. Alert at $10 |
 
@@ -325,7 +325,7 @@ Data: HLT-008 sample by XpertSystems.ai, CC-BY-NC-4.0, non-commercial use only.
 
 ## 12. AWS rules
 
-These come from problems already met in Han's CompanyKnowledgeAssistant project.
+These come from problems already met in another project of Han's.
 
 **Who runs what**
 - The agent may write Terraform and run `fmt` and `validate`. Han runs sign-in, `plan`, `apply` and `destroy` himself, in the Mac Terminal app. Commands that ask a question do not work inside a Claude Code session.

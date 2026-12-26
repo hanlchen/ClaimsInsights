@@ -233,7 +233,7 @@ Han's decision, 2026-12-23: **Qwen3 235B on Amazon Bedrock** for every agent. AW
 Checked in current AWS docs:
 - Lightsail's old free trial is gone, so the week is paid from your credit.
 - A stopped server still costs money.
-- The Free plan ends, and the **account closes**, after 6 months or when credit runs out. That would also stop CompanyKnowledgeAssistant.
+- The Free plan ends, and the **account closes**, after 6 months or when credit runs out. That would also stop Han's other project.
 
 ### Diagrams
 
@@ -251,7 +251,7 @@ Streamlit -> graph -> Bedrock        Caddy -> Streamlit -> graph -> Bedrock
 
 ### Early AWS check: result (2026-12-23)
 
-- All five commands work. Free plan, active, **$140 credit left, plan ends 2027-04-30**. The hosted week must finish before then.
+- All five commands work. Free plan, active, **enough credit left, plan ends 2027-04-30**. The hosted week must finish before then.
 - Quotas for the newest Claude models are 0. GPT-6 Luna's is 4 million tokens a minute, but it needs a model agreement before first use. Luna was later refused as well; see `docs/aws-log.md`.
 
 Commands used (free, create nothing):
@@ -348,7 +348,7 @@ Measured in Stage 3a: **$0.0012 to $0.0017 a question**, so a run of 10 question
 | App tells a story about random data | Chance caveat (D7), no causal wording, no code-based root causes |
 | Hosted app is overused | Passcode, session and daily limits, the $10 ledger cap |
 | Server or IP left running | Fixed delete date, `terraform destroy`, then a check that all is gone |
-| Shared AWS credit runs out, closing the account and stopping CompanyKnowledgeAssistant | Ledger cap, daily limit; credit checked again at A5, A7 and A9 |
+| Shared AWS credit runs out, closing the account and stopping Han's other project | Ledger cap, daily limit; credit checked again at A5, A7 and A9 |
 | AWS stops offering the model on this account | It answers today; five others also answered and are listed in `docs/aws-log.md` |
 | Non-commercial license | Attribution and synthetic-data notice in the app and README |
 

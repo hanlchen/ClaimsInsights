@@ -10,7 +10,7 @@ Ask a question about healthcare claims in plain English. Get the answer, a chart
 
 ## Run it
 
-You need a Mac or Linux computer, [uv](https://docs.astral.sh/uv/) (it installs Python 3.12 for you), and an AWS account signed in on your computer that can use Amazon Bedrock, the service that runs the AI model. In this folder:
+You need a Mac or Linux computer, [uv](https://docs.astral.sh/uv/) (it installs Python 3.12 for you), and an AWS account, signed in, that can use Amazon Bedrock (it runs the AI model). In this folder:
 
 ```
 uv sync
@@ -20,11 +20,11 @@ export AWS_PROFILE=your-profile-name
 uv run streamlit run app/streamlit_app.py
 ```
 
-The third command starts a record of what the AI model costs. The app stops at $15 in total, a limit set in `config/models.yml`.
+The third command starts a record of AI costs. The app stops at $15, set in `config/models.yml`.
 
-To run the tests, which cost nothing: `uv run pytest`
+Run the tests (free): `uv run pytest`
 
-Other programs can ask questions too: [docs/api.md](docs/api.md)
+API for other programs: [docs/api.md](docs/api.md)
 
 ## How it works
 
@@ -34,13 +34,15 @@ question -> Planner -> SQL Analyst -> Checker -> Writer -> answer
                +------- approved metrics ----------+
 ```
 
-1. One agent (an AI model with one job) plans how to answer the question.
+1. One agent (an AI model with one job) plans the answer.
 2. If an approved metric fits, ordinary code writes the SQL. If not, a second agent writes a read-only query.
-3. A third checks that query and sends it back if it is wrong.
+3. A third checks that query and sends mistakes back.
 4. A fourth explains the result.
 
 Before you see the answer, ordinary code checks its numbers against the query results.
 More detail: [docs/design.md](docs/design.md)
+
+**Hosting:** ran on AWS in December 2026 (Lightsail, PostgreSQL on RDS, Cognito sign-in), built with Terraform in `infra/`. Now switched off to save cost.
 
 ## Results
 
