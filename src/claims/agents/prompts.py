@@ -43,7 +43,7 @@ FIELDS
   (a cost metric never answers how often, and a count never answers how much), and if not, which columns do?
 - reason: at most ten plain words on what this step finds. The user sees it.
 - "Cost", "spending" and "most expensive" mean what the plan paid (paid_amount, or plan_paid for pharmacy), unless the user names another amount.
-- "Cost" without saying medical or pharmacy means total_cost, which is both. The cost of providers is always medical_paid.
+- "Cost" without saying medical or pharmacy means total_cost, which is both, because prescriptions are claims too. The cost of providers is always medical_paid.
 - A provider is rendering_npi. The provider, state or group with the "highest claims" is the one with the most dollars paid (medical_paid),
   not the most claims. Groups compared within one ranking are one step: set top to how many are needed.
 - state is where the member lives. provider_state is where the provider is. A state said of providers means provider_state. Otherwise it means state.
@@ -183,6 +183,7 @@ RULES
 - Describe what the numbers show. Never say or suggest a cause. For the parts of a change, write "contributed to" and never "caused" or
   "because". The answer names the largest contributor and says what it means, in the words given with that fact.
 - Say whether a cost is medical, pharmacy or both.
+- For a change, give the number before, the number after, and the change.
 - Name a provider by its NPI with its specialty and state. When two providers are compared, give the gap, and compare each with the average of its own
   specialty. If another provider has the most claims, say so.
 - Caveats are added separately. Do not write any.

@@ -34,6 +34,8 @@ ASKS_CAUSE = re.compile(r"\b(why|caus\w+|drove|driv(es|ing|en|ers?))\b", re.I)
 COUNT_WORDS = "two|three|four|five|six|seven|eight|nine|ten"
 KEEP_FOR_WRITER = 2  # model calls held back, so a long question can still be answered with what it has
 MAX_QUESTION = 1000
+SEVERAL = re.compile(r"\b(?:which|what)(?: are the| were the)?\s+(?:[\w-]+\s+){0,2}?(?:specialties|states|providers|drugs|medications|classes|types|codes|reasons|"
+                     r"members|claims|plans|groups|bands|categories|months)\b(?!\s+(?:has|is|was|had)\b)", re.I)
 KEPT = {"action", "metrics", "custom_request", "years", "group_by", "filters", "rank", "top", "base_year"}  # what a follow-up starts from
 
 
@@ -76,6 +78,8 @@ class Step:
     assumptions: list = field(default_factory=list)
     splits: list = field(default_factory=list)     # for a "why" step
     providers: dict = field(default_factory=dict)  # for a step grouped by provider
+    meanings: dict = field(default_factory=dict)   # for a step grouped by denial code: what each code means
+    compared: dict = field(default_factory=dict)   # the size of every group compared, also those a ranking does not show
     approved: str = ""                             # the approved metric a custom query works out, with its own formula
     shown: Result | None = None                    # what the last refused query returned, for the retry
 
@@ -318,7 +322,7 @@ class Assistant:
                         f"Problem: {state['plan_problem']}\nChoose again.")
         rules = "\n".join(f"  {k}: {v}" for k, v in DATA_RULES.items())
         plan = self.model.ask("planner", prompts.PLANNER.format(catalog=self.catalog.describe(), rules=rules), message, Plan, usage)
-        self._tidy(plan, steps)
+        self._tidy(plan, steps, question)
         tries = state["plan_tries"] + 1
         update = {"plan": plan, "plan_problem": "", "plan_tries": tries}
 
@@ -349,9 +353,10 @@ class Assistant:
         if tries == 1 and not steps and (problem := self.catalog.listed_in_request(plan)) and not self._needs_other_columns(plan) \
                 and not checks.age_limit(question, "age_band"):  # advice, so it is given only once
             return refuse(problem)
-        if tries == 1 and plan.action == "finish" and steps and WHY.search(question) and MONEY_WORDS.search(question) \
+        if tries <= 2 and plan.action == "finish" and steps and WHY.search(question) and MONEY_WORDS.search(question) \
                 and not any(x.is_why for x in steps):
-            return refuse("The question asks why a cost changed. Run a why_ metric as a step for that part, if two years are compared.")
+            return refuse("The question asks why a cost changed. Run a why_ metric as a step for that part. If no second year is named, "
+                          "compare with the other year in the data that is closest in cost.")
 
         no_cause = f"I could not answer the part that asks why. Reason: {DATA_RULES['no_cause']}."
         named = {p.step for p in plan.parts if p.step}
@@ -420,7 +425,27 @@ class Assistant:
         """Whether this many more calls still leave enough for writing the answer."""
         return usage.calls + calls + KEEP_FOR_WRITER <= self.limits["calls_per_question"] - 1
 
-    def _tidy(self, plan: Plan, steps: list[Step]):
+    @staticmethod
+    def _year_asked_about(steps: list[Step], question: str) -> int | None:
+        """For "which year was highest, and why": that year, from the step that found it. None if the user named a year."""
+        way = re.search(r"\b(highest|most|peak\w*|biggest|largest|costliest)\b|\b(lowest|least|cheapest|smallest)\b", question, re.I)
+        by_year = next((x for x in steps if x.result and x.plan.group_by == ["year"]), None)
+        if not way or not by_year or not re.search(r"\byear\b", question, re.I) or re.search(r"\b20\d\d\b", question.split("(You asked:")[0]):
+            return None
+        return (max if way.group(1) else min)(by_year.result.rows, key=lambda r: r[1])[0]
+
+    def _tidy(self, plan: Plan, steps: list[Step], question: str = ""):
+        if plan.action == "run_step":  # a reason is the same thing as its code, one for one
+            plan.group_by = ["denial_code" if c == "denial_reason" else c for c in plan.group_by]
+        if set(plan.metrics) & CHANGES.keys() and len(plan.years) == 2 and (found := self._year_asked_about(steps, question)) in plan.years:
+            plan.base_year = next(y for y in plan.years if y != found)  # explain the year asked about, against the other one
+        if plan.group_by == ["year"]:
+            plan.rank = ""  # there are only three years, so all of them are shown
+        if plan.rank and plan.top <= 1 and not steps and re.search(r"^\W*(?:please )?(?:rank|sort|order|list)\b", question, re.I) \
+                and not re.search(r"\b(?:top|one|\d{1,2})\b", question.split("(You asked:")[0], re.I):
+            plan.top = 10
+        if plan.rank and plan.top <= 1 and SEVERAL.search(question) and not steps:
+            plan.top = 5  # "which states" asks for more than one
         plan.years = sorted(set(plan.years))
         if not plan.years and steps and plan.action in ("run_step", "custom_sql"):
             plan.years = steps[-1].plan.years  # the user gave the period once
@@ -558,7 +583,9 @@ class Assistant:
         done.checks = {"rates are 0 to 100%": "ok" if "ok" in rates else "not a rate",
                        "groups add up to the total": checks.metric_groups_add_up(self.catalog, plan, self.db, result),
                        "joins repeat no claims": checks.joins_repeat_no_claims(done.sql, self.db)}
-        done.sizes = checks.group_sizes(self.catalog, plan, self.db)
+        done.sizes = done.compared = checks.group_sizes(self.catalog, plan, self.db)
+        if "denial_code" in plan.group_by:
+            done.meanings = dict(self.db.run("SELECT denial_code, denial_reason FROM mart.dim_denial_code").rows)
         done.measures = [F.Measure(k, m[k]["name"], m[k]["unit"]) for k in plan.metrics]
         if plan.rank:
             result = Result(result.columns, self._ranked(done, result.rows))
@@ -748,10 +775,10 @@ class Assistant:
     def _used(state: State) -> list[Step]:
         return [x for x in state["steps"] if x.number in state["used"]]
 
-    def _plain(self, facts: list[F.Fact], used: list[Step], cause: bool = False) -> str:
-        """For "why" and provider steps, whose wording follows a fixed pattern: an answer written by code.
-        cause: the user asked why. If no step can tell, the Writer tends to guess, so code writes that one too."""
-        if not cause and not any(x.is_why or x.providers for x in used):
+    def _plain(self, facts: list[F.Fact], used: list[Step], cause: bool = False, always: bool = False) -> str:
+        """An answer written by code. The Writer gets it for "why" and provider steps, whose wording follows a fixed pattern.
+        cause: the user asked why. always: the Writer failed twice, so show it for any question (approved by Han, 2026-12-25)."""
+        if not always and not cause and not any(x.is_why or x.providers for x in used):
             return ""
         steps, start = [], 0
         for i in range(len(used)):
@@ -768,6 +795,9 @@ class Assistant:
         for x in used:
             start = len(facts)
             facts += self._facts_of(x, every, len(facts) + 1)
+            for f in facts[start:]:
+                f.step = x.number
+                f.partial = bool(x.plan.rank and x.measures and f.measure != x.measures[0].name)
             if x.plan.action != "custom_sql":
                 for f in facts[start:]:
                     f.covers = (*x.plan.group_by, *(f.column for f in x.plan.filters), *(["claim_type", "therapeutic_class"] if x.is_why else []),
@@ -791,6 +821,9 @@ class Assistant:
         facts += F.build(x.measures, x.plan.group_by, x.result.rows, x.sizes, first + len(facts),
                          x.about if len(every) > 1 else "", tuple(must), F.MAX_FACTS // len(every),
                          self.catalog.config["rules"]["small_group"])
+        for f in facts:  # a code says nothing to most people, so its reason goes with it
+            if code := next((g for g in f.groups if g in x.meanings), None):
+                f.meaning += f" (reason: {x.meanings[code]})"
         facts += F.gap_facts(x.measures[0], x.result.rows, len(x.groups), x.plan.rank, first + len(facts))
         facts += F.provider_facts(x.providers, [str(r[0]) for r in x.result.rows] if x.groups[:1] == [providers.COLUMN] else [],
                                   first + len(facts))
@@ -839,6 +872,8 @@ class Assistant:
         phrases = [f"{w} {n}" for w, n in re.findall(r"\b(top|bottom|first|highest|lowest) (\d{1,2})\b", question, re.I)]
         # So may the user's own "two providers" or "3 states".
         phrases += re.findall(rf"\b(?:{COUNT_WORDS}|\d{{1,2}}) [a-z]+\b", question, re.I)
+        # And the user's own cut-off as a percent, with the words that make it one. A bare "12%" could be a wrong answer.
+        phrases += re.findall(r"\b(?:top|bottom|highest|lowest|costliest|cheapest|(?:most|least) \w+) \d{1,3}(?:%| percent\b)", question, re.I)
         # And the user's own age limit, such as "over 40".
         phrases += re.findall(r"\b(?:(?:over|under|above|below|aged?|(?:older|younger) than|at least|at most) \d{1,3}|\d{1,3} (?:or|and) (?:older|over|younger|under))\b",
                               question, re.I)
@@ -861,6 +896,7 @@ class Assistant:
                     labels |= {f"{w} {v}" for w in (word, word.capitalize())}
             # A number that is part of what was asked for, as in "within 30 days", may be repeated with its next word.
             for m in x.measures:
+                labels.add(m.name)  # its numbers were checked against the question when it was made
                 for number, word in re.findall(r"(\d+)[ -]([a-z]+)", m.name.lower()):
                     labels |= {f"{number} {word}", f"{number}-{word}", f"{number}-{word.rstrip('s')}"}
         return sorted(labels)
@@ -872,7 +908,7 @@ class Assistant:
         found: list[str] = []
         found += ["Fraud labels in this data were assigned at random."] if any(
             x.checks.get("fraud labels") == "counted only" for x in used) else []
-        if len(used) == 1 and used[0].plan.filters:  # with several steps, each one's title already says it
+        if len(used) == 1 and used[0].plan.filters and used[0].plan.action != "custom_sql":  # with several steps, each one's title already says it
             found.append("Covers only " + ", ".join(
                 f"{f.column.replace('_', ' ')} {'at least ' if f.op == 'at_least' else 'at most ' if f.op == 'at_most' else ''}"
                 + " or ".join(map(str, f.values)) for f in used[0].plan.filters) + ".")
@@ -900,7 +936,7 @@ class Assistant:
             shown = [x.providers[str(r[0])] for r in x.result.rows if x.providers and str(r[0]) in x.providers]
             if len({p.specialty for p in shown}) > 1:
                 found.append("These providers have different specialties, so each one is also compared with its own specialty.")
-            for note in F.notes(self.catalog, x.measures, x.plan.group_by, x.sizes):
+            for note in F.notes(self.catalog, x.measures, x.plan.group_by, x.sizes, x.compared):
                 general = any(note in self.catalog.metrics.get(m.key, {}).get("caveats", []) for m in x.measures)
                 found.append(note if general or len(used) == 1 else f"Step {used.index(x) + 1}: {note}")
         return list(dict.fromkeys(found))
@@ -911,7 +947,7 @@ class Assistant:
         found = [p for t in [d.answer, *d.points] for p in F.problems_with(t, *common)]
         found += filter(None, [self._left_unsaid(d.answer, state["facts"], used)])
         if problem := " ".join(dict.fromkeys(found)):
-            plain = self._plain(state["facts"], used, bool(ASKS_CAUSE.search(state["question"])))
+            plain = self._plain(state["facts"], used, always=True)
             if state["rewrites"] and plain and not F.problems_with(plain, *common) and not self._left_unsaid(plain, state["facts"], used):
                 # The results are right and only the wording failed twice, so show code's own wording.
                 return {"draft": d.model_copy(update={"answer": plain, "points": []}), "draft_problem": "", "status": "answered"}
@@ -950,13 +986,14 @@ class Assistant:
         for r in x.result.rows:
             who = x.providers.get(str(r[x.groups.index(providers.COLUMN)])) if x.providers else None
             rows.append([checks.group_label(v) for v in r[:n]] + ([who.specialty, who.state] if who else ["", ""] if x.providers else [])
+                        + ([x.meanings.get(str(r[x.groups.index("denial_code")]), "")] if x.meanings else [])
                         + [F.show(None if v is None else float(v), m.unit) for v, m in zip(r[n:], x.measures)])
         return rows
 
     @staticmethod
     def _columns(x: Step) -> list[str]:
         named = ["Provider (NPI)" if c == providers.COLUMN else c.replace("_", " ").capitalize() for c in x.groups]
-        return named + (["Specialty", "State"] if x.providers else []) + [m.name for m in x.measures]
+        return named + (["Specialty", "State"] if x.providers else []) + (["Reason"] if x.meanings else []) + [m.name for m in x.measures]
 
     def _details(self, x: Step) -> dict:
         return {"columns": self._columns(x),

@@ -240,3 +240,135 @@ def test_a_third_plan_is_allowed_only_when_the_second_problem_is_new(ask):
     one, two = plan(metrics=["made_up"]), plan(group_by=["zip_code"])
     assert ask("Denial rate by claim type in 2022?", one, one, before=None).calls == 2
     assert ask("Denial rate by claim type in 2022?", one, two, plan(), LimitReached("stop"), before=None).calls == 4
+
+
+def test_a_plural_question_shows_several(ask):
+    top = plan(metrics=["cost_per_claim"], group_by=["cpt_category"], rank="highest", top=1)
+    for said, n in (("Which procedure categories cost the most per claim in 2022?", 5), ("Which procedure category costs the most per claim in 2022?", 1)):
+        assert ask(said, top.model_copy(deep=True), LimitReached("stop"), before=None).trace[0]["plan"]["top"] == n
+
+
+def test_the_chance_note_looks_at_every_group_compared(tmp_path):
+    app = Assistant(model=object())
+    step = app.calculate({"plan": plan(group_by=["state"], rank="highest", top=1), "steps": []}, None)["steps"][0]
+    assert len(step.result.rows) == 1 and len(step.compared) == 10
+    everyone = app.calculate({"plan": plan(group_by=["state"]), "steps": []}, None)["steps"][0]
+    note = lambda x: any("could be chance" in c for c in app._caveats([x]))
+    assert note(step) == note(everyone)
+
+
+def test_a_denial_code_comes_with_its_reason(ask):
+    a = ask("Denied claims by denial reason in 2022?", plan(metrics=["denied_claims"], group_by=["denial_reason"]), LimitReached("stop"), before=None)
+    assert a.trace[0]["plan"]["group_by"] == ["denial_code"] and a.trace[0]["plan_problem"] == ""
+    app = Assistant(model=object())
+    step = app.calculate({"plan": plan(metrics=["denied_claims"], group_by=["denial_code"]), "steps": []}, None)["steps"][0]
+    assert app._columns(step)[1] == "Reason" and len(app._table(step)[0][1]) > 5 and "reason:" in app._facts([step])[0].meaning
+
+
+def test_a_why_step_never_uses_a_year_outside_the_data(catalog):
+    early = plan(metrics=["why_total_cost"], group_by=[], years=[2021], base_year=2020)
+    assert "closest to it in cost" in catalog.problem_with(early)
+
+
+def test_cost_is_medical_and_pharmacy_unless_the_question_says_so(catalog):
+    p = plan(metrics=["medical_paid"], group_by=["state"])
+    assert "total_cost" in catalog.not_what_was_asked(p, "Which states had the biggest claims cost in 2022?")
+    for fine in ("Medical cost by state in 2022?", "What did hospitals cost by state in 2022?"):
+        assert catalog.not_what_was_asked(p, fine) is None
+    assert catalog.not_what_was_asked(plan(metrics=["medical_paid"], group_by=["claim_type"]), "Cost by claim type in 2022?") is None
+    assert "why_total_cost" in catalog.not_what_was_asked(plan(metrics=["why_medical_paid"], group_by=[]), "Why did cost rise?")
+
+
+def test_only_the_users_own_cut_off_may_be_repeated_as_a_percent():
+    app = Assistant(model=object())
+    assert "top 20%" in app._scope([], "What do the top 20% of members cost?").phrases
+    assert not any("12" in x for x in app._scope([], "Was the denial rate 12%?").phrases)
+
+
+@pytest.mark.parametrize("said,year,base", [("Which year had the lowest pharmacy cost, and why?", 2022, 2021), ("Which year had the highest pharmacy cost, and why?", 2021, 2022)])
+def test_the_year_asked_about_is_explained_against_the_other(ask, said, year, base):
+    cost = plan(metrics=["pharmacy_paid"], years=[2021, 2022, 2023], group_by=["year"])
+    wrong_way = plan(metrics=["why_pharmacy_paid"], years=[2021, 2022], group_by=[], base_year=year)
+    a = ask(said, cost, wrong_way, LimitReached("stop"), before=None)
+    assert [t["plan"]["base_year"] for t in a.trace if t["step"] == "planner"][1] == base
+
+
+def test_a_gap_in_dollars_is_not_told_as_a_gap_in_cost_per_claim():
+    from claims import facts as F
+    app = Assistant(model=object())
+    p = plan(metrics=["medical_paid"], years=[2023], group_by=["rendering_npi"], rank="highest", top=2, filters=[only("provider_state", "OH")])
+    step = app.calculate({"plan": p, "steps": []}, None)["steps"][0]
+    facts = app._facts([step])
+    gap = next(f for f in facts if "as a percent" in f.meaning)
+    a, b = gap.groups
+    check = lambda text: [x for x in F.problems_with(text, facts, app._scope([step], "x"), app._labels([step])) if "not '" in x]
+    assert check(f"The cost per claim for provider {a} is [{gap.id}] higher than that of provider {b}.")
+    assert check(f"Provider {a} was paid [{gap.id}] more than provider {b}.") == []
+
+
+def test_pended_claims_may_be_left_out_inside_the_sum():
+    from claims import checks
+    from claims.safety.database import Database
+    db, table = Database(), "FROM mart.fact_medical_claim f WHERE f.service_year = 2022"
+    good = f"SELECT sum(f.paid_amount) FILTER (WHERE f.claim_status <> 'Pended') AS value {table}"
+    checks.right_statuses(good, "cost in 2022", db)
+    for bad in (f"SELECT sum(f.paid_amount) AS value {table}", f"SELECT sum(f.paid_amount) FILTER (WHERE f.er_flag = 1) AS value {table}",
+                f"SELECT sum(f.paid_amount) FILTER (WHERE f.claim_status <> 'Pended') / sum(f.paid_amount) AS value {table}"):
+        with pytest.raises(checks.CheckFailed, match="Pended"):
+            checks.right_statuses(bad, "cost in 2022", db)
+
+
+def test_a_request_to_rank_shows_more_than_one(ask):
+    top = plan(group_by=["provider_specialty"], rank="lowest", top=1)
+    assert ask("Rank specialties by denied share in 2022", top, LimitReached("stop"), before=None).trace[0]["plan"]["top"] == 10
+
+
+def test_most_and_least_have_to_be_true():
+    from claims import facts as F
+    facts = [F.Fact(f"F{i}", f"Number of denied claims, {g}", str(n), 0, (g,), measure="Denied claims") for i, (g, n) in enumerate([("Oncology", 20), ("Radiology", 79)], 1)]
+    check = lambda text: F.problems_with(text, facts, F.Scope([2022], []), [])
+    assert "Another group" in check("Oncology had the most denied claims, with [F1].")[0]
+    assert "Another group" in check("Radiology had the lowest count, [F2].")[0]
+    assert check("Radiology had the most denied claims, with [F2].") == [] and check("Oncology had the fewest denied claims, with [F1].") == []
+    facts[1].partial = True
+    assert "not by denied claims" in check("Radiology had the most denied claims, with [F2].")[0]
+
+
+def test_a_claim_count_may_be_told_as_claims():
+    from claims import facts as F
+    facts = [F.Fact("F1", "Medical paid, OH", "$5", 0, ("OH",), measure="Medical paid"), F.Fact("F2", "Claim count, OH", "84", 0, ("OH",), measure="Claim count")]
+    check = lambda text: F.problems_with(text, facts, F.Scope([2022], []), [])
+    assert check("Ohio had [F1] in medical paid from [F2] claims.") == [] and check("Ohio had [F2] in medical paid.")
+
+
+def test_highest_first_is_not_a_request_for_one(ask):
+    top = plan(group_by=["state"], rank="highest", top=1)
+    assert ask("Rank states by denied share in 2022, highest first.", top, LimitReached("stop"), before=None).trace[0]["plan"]["top"] == 10
+
+
+def test_the_plain_answer_passes_for_providers_that_were_looked_up():
+    from claims import facts as F
+    app = Assistant(model=object())
+    p = plan(metrics=["medical_paid", "claim_count", "cost_per_claim"], group_by=["rendering_npi"], filters=[only("rendering_npi", "1575695214", "1236418230")])
+    step = app.calculate({"plan": p, "steps": []}, None)["steps"][0]
+    facts = app._facts([step]); plain = app._plain(facts, [step], always=True)
+    assert F.problems_with(plain, facts, app._scope([step], "Compare them"), app._labels([step])) == []
+    assert app._left_unsaid(plain, facts, [step]) is None
+
+
+def test_a_plain_answer_lists_every_rate_and_keeps_the_last_number():
+    from claims import facts as F
+    app = Assistant(model=object())
+    step = app.calculate({"plan": plan(group_by=["payer_type"]), "steps": []}, None)["steps"][0]
+    plain = app._plain(app._facts([step]), [step], always=True)
+    assert all(r[0] in plain for r in step.result.rows)
+    assert F.link("Ohio represented [F1].", [F.Fact("F1", "x", "$5")]) == "Ohio represented [F1]."
+
+
+def test_a_level_is_not_told_as_a_change():
+    from claims import facts as F
+    facts = [F.Fact("F1", "Denial rate, OH", "9.00%", 0, ("OH",), measure="Denial rate"), F.Fact("F2", "Denial rate, TX", "11.00%", 0, ("TX",), measure="Denial rate"),
+             F.Fact("F3", "Decrease in Denial rate, OH, 2021 to 2022", "1.00 percentage points", -1, ("OH",), measure="Denial rate")]
+    check = lambda text: F.problems_with(text, facts, F.Scope([2021, 2022], []), [])
+    assert "not a change" in check("In Ohio the rate dropped by [F1].")[0] and check("In Ohio the rate dropped by [F3].") == []
+    assert check("Ohio had the largest drop, and its rate is [F1].") == []

@@ -160,6 +160,14 @@ question -> Planner -> run_step (code SQL) or custom_sql (Analyst, checks, Check
 - **Small groups:** a rate or average of a group that is too small to rank cannot be called highest or lowest in the text either.
 - **Age limits:** "over 65" leaves out members who are exactly 65, so it uses age and not age bands.
 
+### Full test (version 2, step 6, started 2026-12-25)
+
+- **How to run it:** `tests/exam/run.py main 2`, then `rewordings`, then `tests/exam/extra.py`. Numbers are scored by code against the locked answers. The answers are also read, because scoring misses some wrong wording.
+- **Plain fallback for every question** (Han, 2026-12-25): if the Writer's text fails twice, code's own plain sentences are shown, after the same check.
+- **More wording checks:** "most" and "highest" must be true within the step, a gap in one measure cannot be told as another, and a level cannot be told as a change.
+- **Cost** without "medical" always means medical plus pharmacy. Code refuses the wrong one.
+- **"Which year was highest, and why"** explains that year against the other year closest to it in cost.
+
 ## 3. Data model
 
 | Layer | Contents |

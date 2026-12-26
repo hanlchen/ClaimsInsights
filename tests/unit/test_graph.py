@@ -214,7 +214,8 @@ def test_a_later_step_uses_an_earlier_result(run):
     assert len(a.steps[0]["rows"]) == 1 and a.steps[0]["rows"][0][0] == A_STATE and len(a.steps[1]["rows"]) >= 2
     want = Database().run("SELECT f.denial_code, count(*) FROM mart.fact_medical_claim f JOIN mart.dim_member m USING (member_id) WHERE service_year = 2021 "
                           f"AND claim_status = 'Denied' AND state = '{A_STATE}' GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 2").rows
-    assert a.steps[1]["rows"][0] == [want[0][0], str(want[0][1])]
+    row = a.steps[1]["rows"][0]
+    assert [row[0], row[-1]] == [want[0][0], str(want[0][1])]
     text = render(a)
     assert "Step 1: find the state" in text and "Step 2: its reasons" in text and text.count("SQL:") == 2
 
@@ -317,7 +318,8 @@ def test_the_users_own_top_n_may_be_repeated(run):
     a = run(TOP, CODES, BOTH, say(f"{A_STATE} had [F1]. The top 2 reasons are below."), question=ASK)
     assert a.status == "answered" and "top 2 reasons" in a.text
     bad = say(f"{A_STATE} had [F1]. The top 3 reasons are below.")
-    assert run(TOP, CODES, BOTH, bad, bad, question=ASK).status == "unverified"
+    a = run(TOP, CODES, BOTH, bad, bad, question=ASK)
+    assert a.status == "answered" and "top 3" not in a.text  # code's own sentence takes its place
 
 
 def test_five_steps_at_most(run):
@@ -346,7 +348,10 @@ def test_numbers_of_two_steps_cannot_be_mixed_up(run):
     (one, first), (two, second) = facts.items()
     assert "TX" in one and "CA" in two
     good, mixed = say(f"Texas had [{first}]. California had [{second}]."), say(f"Texas had [{second}]. California had [{first}].")
-    assert run(tx, ca, both, good).status == "answered" and run(tx, ca, both, mixed, mixed).status == "unverified"
+    assert run(tx, ca, both, good).status == "answered" and "California had" not in run(tx, ca, both, mixed, mixed).text
+    plain = run(tx, ca, both, mixed, mixed)
+    for state, step in zip(("TX", "CA"), plain.steps):  # code's own sentences pair each state with its own number
+        assert re.search(rf"{state}[^.]*: {re.escape(step['rows'][0][0])}", plain.text)
 
 
 def test_ranking_leaves_small_groups_out_of_rates_but_not_totals():
@@ -496,13 +501,15 @@ def test_members_are_traced_when_the_last_step_has_no_member_id(run):
 
 
 @pytest.mark.parametrize("text,status", [("Tier 4 had [{4}].", "answered"), ("Drugs in tier 4 had [{4}].", "answered"),
-                                         ("Tier 4 had [{3}].", "unverified"), ("There were 4, and tier 4 had [{4}].", "unverified")])
+                                         ("Tier 4 had [{3}].", "replaced"), ("There were 4, and tier 4 had [{4}].", "replaced")])
 def test_a_tier_number_is_a_name_only_next_to_the_word_tier(run, text, status):
     p = plan(metrics=["pharmacy_paid"], years=[2021], group_by=["formulary_tier"])
     seen = run(p, LimitReached("stop"))
     ids = {r[0]: f"F{i}" for i, r in enumerate(seen.trace[1]["steps"][0]["result"]["rows"], 1)}
     say = SAY.model_copy(update={"answer": text.replace("{4}", ids[4]).replace("{3}", ids[3])})
-    assert run(p, say, say, say).status == status
+    a = run(p, say, say, say)
+    own_words = a.text.startswith(text.split("[")[0])
+    assert a.status == "answered" and own_words == (status == "answered")
 
 
 def test_house_rule_on_claim_statuses(run):
@@ -618,7 +625,7 @@ def test_made_up_number_is_never_shown(run):
     a = run(TX, bad, WRITE)
     assert a.status == "answered" and "7.5" not in a.text
     a = run(TX, bad, bad)
-    assert a.status == "unverified" and "7.5" not in a.text
+    assert a.status == "answered" and "7.5" not in a.text and all(r[1] in a.text for r in a.rows)
 
 
 def test_a_bad_point_is_dropped(run):

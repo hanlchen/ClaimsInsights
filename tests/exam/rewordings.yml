@@ -1,0 +1,14 @@
+# Two other ways to ask each of the 12 test questions. Same right answers as tests/answers/expected.yml.
+# Never use these in prompts, examples or application code.
+q01: ["Did the share of claims we denied go up or down from 2022 to 2023?", "Compare the 2023 denial rate to the 2022 one."]
+q02: ["Give me the five most common reasons claims get denied, with the billed amount for each.", "Top five denial codes by number of claims, and the dollars billed on them?"]
+q03: ["Show denial rates by payer type, split by network status.", "For each payer type, is the denial rate different in network and out of network?"]
+q04: ["What specialties get denied the most often, as a rate?", "Rank provider specialties by denial rate, highest first."]
+q05: ["Show medical PMPM by year.", "How much did we pay per member per month for medical care in 2021, 2022 and 2023?"]
+q06: ["Which type of payer sees the highest rate of emergency room visits per 1,000 members?", "ER visits per 1,000 members by payer type: who is highest?"]
+q07: ["How much of our total spending, as a percent, is for people with at least three chronic conditions?", "What percent of total cost is from members who have 3+ chronic conditions?"]
+q08: ["What share of all spending comes from the costliest 10 percent of members?", "The top 10% of members by cost account for what percent of total cost?"]
+q09: ["What was behind the change in medical spending from 2022 to 2023?", "Explain the difference in medical cost between 2022 and 2023."]
+q10: ["Can you name the fraudulent providers and tell me the reasons?", "Who are the providers doing fraud, and what is the explanation?"]
+q11: ["In which year did claims cost the most, and what was the reason?", "Which year was the most expensive for claims, and why?"]
+q12: ["Who is the provider with the highest claims, and how do they compare to the runner-up?", "Compare the top two providers by highest claims."]

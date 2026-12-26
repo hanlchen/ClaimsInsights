@@ -38,6 +38,7 @@ DATA_RULES = {
     "medical_conclusion": "diagnosis and procedure codes are unrelated in this made-up data, so no medical conclusions",
     "unreliable_field": "zip codes, plan IDs, authorization numbers and adherence scores are unreliable in this data and are hidden",
     "read_only": "this app only reads data and cannot change it",
+    "off_topic": "this app only answers questions about the claims data",
 }
 
 
@@ -55,6 +56,9 @@ NAMED_AMOUNTS = {
 
 HOW_OFTEN = re.compile(r"\b(most often|how often|most common\w*|least common\w*|how many|number of|most frequent\w*)\b", re.I)
 MONEY_WORDS = re.compile(r"\b(costs?|costly|paid|pays?|payments?|spen[dt]\w*|dollars?|expensive|cheap\w*|price\w*|bill\w*|money|amounts?)\b|\$", re.I)
+ANY_COST = re.compile(r"\b(costs?|costly|costliest|spen[dt]\w*|expensive)\b", re.I)
+ONLY_MEDICAL = re.compile(r"\b(medical|providers?|doctors?|physicians?|hospitals?|facilit\w+|clinics?|visits?|stays?|inpatient|outpatient|professional|"
+                          r"procedures?|surger\w+|specialt\w+|network|er|emergency|highest claims)\b", re.I)
 # A request to find a claim, member or provider, unless it counts them.
 FINDS_ONE = re.compile(r"\b(rx_claim_id|claim_id|rendering_npi|provider_npi|member_id)\b", re.I)
 COUNTS = re.compile(r"\b(count|number of|how many|distinct|different|unique|average|percent)\b", re.I)
@@ -191,6 +195,9 @@ class Catalog:
             return self.problem_with_decline(plan)
         if plan.action == "finish":
             return None  # checked against the steps that were run
+        if set(plan.metrics) & CHANGES.keys() and (plan.base_year not in YEARS or len(plan.years) != 2):
+            return ("A why_ metric compares exactly two years, and only 2021, 2022 and 2023 exist. List both in years, and put the one compared against in "
+                    "base_year. If the user named one year, or it has no year before it, compare it with the other year closest to it in cost.")
         if set(plan.years) - set(YEARS):
             return "Only 2021, 2022 and 2023 exist."
         if plan.action == "run_step":
@@ -270,6 +277,11 @@ class Catalog:
             return "Member months are not a number of members. Use custom_sql to count different members."
         if "rendering_npi" in plan.group_by and not plan.rank and re.search(r"\bhow many (?:different |distinct |unique )?providers\b", question, re.I):
             return "To count providers, use custom_sql with an empty group_by, and say in custom_request to count distinct rendering_npi."
+        medical = {"medical_paid": "total_cost", "why_medical_paid": "why_total_cost"}
+        if set(plan.metrics) & medical.keys() and "total_cost" not in plan.metrics and ANY_COST.search(question) and not ONLY_MEDICAL.search(question) \
+                and {f.column for f in plan.filters} | set(plan.group_by) <= set(self.columns_for("total_cost")):
+            return (f"Cost means medical and pharmacy together, unless the question says medical or is about providers. "
+                    f"Use {' and '.join(medical[m] for m in plan.metrics if m in medical)}.")
         if set(plan.metrics) & CHANGES.keys():
             return None
         if re.search(r"\bhighest claims\b", question, re.I) and plan.metrics == ["claim_count"]:

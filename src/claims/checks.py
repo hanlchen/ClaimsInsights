@@ -227,8 +227,14 @@ def right_statuses(sql: str, question: str, db: Database) -> str:
         for part in ("with", "with_", "group", "having", "order", "limit", "distinct", "qualify", "windows"):
             probe.set(part, None)
         listed = ", ".join(f"'{w}'" for w in wrong)
-        probe.set("expressions", [sqlglot.parse_one(
-            f"count(*) FILTER (WHERE {claims.alias_or_name}.claim_status IN ({listed}))", read="duckdb")])
+        # Leaving claims out inside the sum, with FILTER, is as good as in WHERE. Each amount is checked with its own condition.
+        conditions = set()
+        for c in select.find_all(exp.Column):
+            if c.find_ancestor(exp.Select) is select and c.name.lower() in used:
+                inside = c.find_ancestor(exp.Filter)
+                conditions.add(inside.expression.this.sql(dialect="duckdb") if inside else "TRUE")
+        probe.set("expressions", [sqlglot.parse_one(f"count(*) FILTER (WHERE {claims.alias_or_name}.claim_status IN ({listed}) AND ("
+                                                    + " OR ".join(f"({c})" for c in sorted(conditions)) + "))", read="duckdb")])
         try:
             found = db.run(prefix + probe.sql(dialect="duckdb")).rows[0][0]
         except QueryFailed:

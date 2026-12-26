@@ -105,9 +105,11 @@ def test_no_test_question_is_in_the_prompts():
     def words(text):
         return re.findall(r"[a-z0-9]+", text.lower())
     text = " " + " ".join(w for v in vars(prompts).values() if isinstance(v, str) for w in words(v)) + " "
-    for key, q in EXPECTED.items():
-        if isinstance(q, dict) and "question" in q:
-            w = words(q["question"])
+    reworded = yaml.safe_load(Path("tests/exam/rewordings.yml").read_text())
+    asked = [(k, q["question"]) for k, q in EXPECTED.items() if isinstance(q, dict)] + [(k, q) for k, qs in reworded.items() for q in qs]
+    for key, q in asked:
+        if q:
+            w = words(q)
             for i in range(len(w) - 4):
                 assert f" {' '.join(w[i:i + 5])} " not in text, (key, w[i:i + 5])
 
@@ -195,9 +197,10 @@ def test_two_failed_drafts_fall_back_to_codes_own_words(app):
     assert app.check_numbers(state, None)["draft_problem"]
     done = app.check_numbers({**state, "rewrites": 1}, None)
     assert done["status"] == "answered" and "largest contributor" in done["draft"].answer
-    # An ordinary step still ends without an answer.
+    # So does any other step (Han, 2026-12-25).
     other = app.calculate({"plan": plan(metrics=["denial_rate"], years=[2022]), "steps": []}, None)["steps"][0]
-    assert app.check_numbers({**state, "question": "Denial rate in 2022?", "steps": [other], "facts": app._facts([other]), "rewrites": 1}, None)["draft_problem"]
+    done = app.check_numbers({**state, "question": "Denial rate in 2022?", "steps": [other], "facts": app._facts([other]), "rewrites": 1}, None)
+    assert done["status"] == "answered" and "luck" not in done["draft"].answer and "[F1]" in done["draft"].answer
 
 
 def test_codes_own_words_when_two_steps_share_a_measure(app):

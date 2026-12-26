@@ -17,6 +17,6 @@ limits:
   calls_per_question: 12
   steps_per_question: 5
   dollars_per_question: 0.25
-  project_cap: 10.00
-  # Han approved the full $10 on 2026-12-25. The project_cap above stays the hard limit.
-  approved_up_to: 10.00
+  project_cap: 15.00
+  # Han raised the cap from $10 to $15 on 2026-12-25. The project_cap above is the hard limit.
+  approved_up_to: 15.00
