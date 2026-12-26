@@ -45,9 +45,9 @@ More detail: [docs/design.md](docs/design.md)
 | | |
 |---|---|
 | Test questions correct | 12 of 12 |
-| The same questions in new words | 22 of 24 |
+| The same questions in new words | 21 of 24 |
 | Cost per question | about $0.007 |
-| Time per question | about 15 seconds |
+| Time per question | about 11 seconds |
 
 ## Limits
 

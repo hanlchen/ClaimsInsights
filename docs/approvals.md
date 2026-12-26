@@ -16,3 +16,5 @@ New requirements (2026-12-23): Han changed the requirements and approved the ord
 Step 2 of the new requirements (2026-12-24): Han approved four new metrics (denied claims, claim count, cost per claim, claims per member), the answers to questions 11 and 12, and grouping pharmacy costs by drug class when explaining a change. Medical costs are grouped by claim type. The numbers were worked out twice, in SQL and in plain Python. Answers 1 to 10 did not change; the lock now covers all 12.
 
 Column meanings (2026-12-23): Han confirmed five meanings the dataset does not explain (`care_management_flag`, `elective_flag`, `high_cost_flag`, `compounded_flag`, `early_refill_flag`), in `config/columns.yml`.
+
+Hosting choices (2026-12-25): Han chose PostgreSQL on Amazon RDS for the claims, and Amazon Cognito for sign-in, by invitation. The AWS plan as a whole (A9) is not approved yet, and nothing has been created.

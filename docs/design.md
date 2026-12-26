@@ -211,7 +211,9 @@ Han's decision, 2026-12-23: **Qwen3 235B on Amazon Bedrock** for every agent. AW
 | Model access | Your `claims-admin` sign-in: temporary, no key stored | A Bedrock API key in `.env` | $0 | Nothing secret in the project. Sign in again when it expires |
 | Telemetry | LangSmith tracing and Streamlit usage stats off | leave on | $0 | Nothing leaves the machine except model calls |
 
-### AWS (direction only; exact resources are approved at A9)
+### AWS (the first direction, replaced)
+
+**Replaced on 2026-12-25 by [aws-plan.md](aws-plan.md):** the claims are in PostgreSQL on Amazon RDS instead of a file on the server, and people sign in instead of using a passcode. The table below is kept as the record of A1.
 
 | Item | Proposal | Alternative | Cost | Reason |
 |---|---|---|---|---|
@@ -270,6 +272,21 @@ aws freetier get-account-plan-state --region us-east-1 --profile claims-admin --
 ```
 
 The plan must end after the hosted week does. Command 4 shows that Lightsail answers, not that the Free plan allows creating a server; that is only certain at apply.
+
+### PostgreSQL, updates, sign-in and monitoring (2026-12-25)
+
+| Part | How it works |
+|---|---|
+| Data | `claims-publish` copies the finished tables into PostgreSQL. The app reads them there with a login that can only read. Without `CLAIMS_DATABASE_URL` it uses the local file |
+| Catalog | Published in the same step as the data, in the table `mart.about`, with the column meanings and formulas. The app checks the version before every question, so data and catalog cannot differ. `claims-publish --back` returns both |
+| New data | `claims-update --from FOLDER` lists what changed and changes nothing. `--approve` builds a trial copy, checks it, then replaces the current one. A renamed or removed column in use, a wrong type, a new claim status or a new year stops it |
+| Speed | The Writer starts while the Planner is still confirming that the steps are enough. The draft is used only if the Planner finishes with exactly those steps, and goes through every check. A repeated question on the same data is answered from memory |
+| Sign-in | Streamlit's own sign-in with an outside service. Only invited, verified email addresses come in. If the database is not on the same computer and sign-in is not set up, the page stays closed |
+| Run log | Each question goes to `ops.run`, with a login that can add and read but not change or delete. It holds a short code for the person, not the email address |
+| Monitoring | An admin page, a "Looks wrong" button, and `claims-health`, which ends with an error when a check fails |
+| Release | `scripts/check.py --scored` must say "Ready to release". GitHub runs the same tests on each push once there is a GitHub copy |
+
+Known limit: after new data is taken into use, the locked expected answers belong to the old data, so their tests fail until new ones are worked out and approved.
 
 ## 6. Repo layout
 

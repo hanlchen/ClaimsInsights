@@ -42,6 +42,7 @@ class Usage:
     input_tokens: int = 0
     output_tokens: int = 0
     log: list = field(default_factory=list)
+    ahead: tuple | None = None  # an answer being written in advance
 
 
 def load_config() -> dict:
@@ -70,6 +71,8 @@ def json_schema(reply_type: type[BaseModel]) -> dict:
 
 
 class BedrockModel:
+    works_ahead = True  # the answer may be written while the Planner is still confirming
+
     def __init__(self, config: dict | None = None, ledger: Ledger | None = None, client=None):
         self.config = config or load_config()
         self.limits = self.config["limits"]

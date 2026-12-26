@@ -12,6 +12,7 @@ from claims.agents.model import LimitReached
 from claims.build_sql import metric_sql
 from claims.cli import render
 from claims.metrics import ROOT
+from claims.runs import Runs
 from claims.safety.sql_guard import without_order
 from claims.plan import PERIOD_QUESTION, Filter, Part, Plan
 from claims.safety.database import DATABASE, Database
@@ -85,7 +86,7 @@ def run(tmp_path):
     def go(*replies, question="Texas denial rate and status, 2021 against 2022?", earlier=None):
         script = Script(*replies)
         a = Assistant(script, Database(), tmp_path / "runs.jsonl").ask(question, earlier)
-        a.script, a.log = script, tmp_path / "runs.jsonl"
+        a.script, a.runs = script, Runs(tmp_path / "runs.jsonl")
         return a
     return go
 
@@ -98,7 +99,7 @@ def test_a_approved_metric_uses_code_not_the_sql_models(run):
     assert "[F" not in a.text and "percentage points" in a.text and a.columns == ["Year", "Denial rate"]
     assert any("chance" in c for c in a.caveats)
     assert a.checks["rates are 0 to 100%"] == "ok" and a.checks["joins repeat no claims"] == "ok"
-    saved = json.loads(a.log.read_text())
+    saved = json.loads(a.runs.file.read_text())
     assert [t["step"] for t in saved["trace"]] == ["planner", "calculate", "planner", "writer", "number_check"]
 
 
@@ -378,7 +379,7 @@ def test_code_built_sql_matches_the_locked_answers():
         return a.db.run(metric_sql(a.catalog, p)).rows
 
     def locked(q, *columns):
-        r = a.db.run((answers / f"{q}.sql").read_text())
+        r = Database(DATABASE).run((answers / f"{q}.sql").read_text())  # always on the original file, whichever database is tested
         return [tuple(row[r.columns.index(c)] for c in columns) for row in r.rows]
 
     def same(got, want):
@@ -432,7 +433,7 @@ JOINED = custom("SELECT avg(f.service_units) AS value "
 ])
 def test_bad_custom_queries_are_sent_back_then_refused(run, bad, why):
     a = run(UNITS, bad, GOOD, OK, SAY)
-    assert a.status == "answered" and why in a.script.sent[2][2]
+    assert a.status == "answered" and why in a.script.sent[2][2].replace("does not exist", "not found")
     a = run(UNITS, bad, bad, bad)
     assert a.status == "unverified" and a.calls == 5 and not a.rows
 
@@ -791,3 +792,52 @@ def test_a_difference_of_a_rate_is_not_called_the_rate():
                             custom(minus, name="denial rate", unit="percent", kind="average", approved_metric="denial_rate"), "How did the denial rate change?")
     m = found["measures"][0]
     assert m.name == "Change in denial rate" and F.show(-1.234, m.unit) == "-1.23 percentage points"
+
+
+# ---------- speed ----------
+
+class ByAgent:
+    """Replies by agent, because the Writer and the Planner may now ask at the same time."""
+    works_ahead = True
+
+    def __init__(self, planner, writer):
+        self.replies, self.asked = {"planner": list(planner), "writer": list(writer)}, []
+
+    def ask(self, agent, system, message, reply_type, usage):
+        self.asked.append((agent, message))
+        usage.calls, usage.dollars = usage.calls + 1, usage.dollars + 0.001
+        return self.replies[agent].pop(0)
+
+
+BY_YEAR = WriterReply(answer="The denial rate was [F1] in 2021 and [F2] in 2022.", points=[], next_question="")
+
+
+def ahead(tmp_path, planner, writer, known=None, times=1):
+    model = ByAgent(planner, writer)
+    app = Assistant(model, Database(), tmp_path / "runs.jsonl")
+    return [app.ask("Texas denial rate, 2021 against 2022?", known=known) for _ in range(times)], model
+
+
+def test_an_answer_written_in_advance_is_used_and_counted(tmp_path):
+    (a,), model = ahead(tmp_path, [TX, finish(("rate", 1))], [BY_YEAR])
+    assert a.status == "answered" and a.calls == 3 and a.dollars == pytest.approx(0.003) and "[F" not in a.text
+    assert [t["step"] for t in a.trace] == ["planner", "calculate", "planner", "writer", "number_check"]
+
+
+def test_a_wrong_draft_written_in_advance_is_still_refused(tmp_path):
+    (a,), model = ahead(tmp_path, [TX, finish(("rate", 1))], [BY_YEAR.model_copy(update={"answer": "It was 99% in 2021."}), BY_YEAR])
+    assert a.status == "answered" and "99" not in a.text and a.trace[-3]["draft_problem"]
+
+
+def test_a_draft_is_thrown_away_when_the_planner_wants_more(tmp_path):
+    early = BY_YEAR.model_copy(update={"answer": "TOO EARLY [F1] in 2021 and [F2] in 2022."})
+    more = plan(metrics=["claim_count"], filters=[TEXAS])
+    (a,), model = ahead(tmp_path, [TX, more, finish(("rate", 1), ("claims", 2))], [early, WriterReply(answer="The denial rate was [F1] in 2021.", points=[], next_question="")])
+    assert "TOO EARLY" not in a.text and len(a.steps) == 2
+
+
+def test_a_repeated_question_is_answered_from_memory_but_a_follow_up_is_not(tmp_path):
+    known = {}
+    (a, b), model = ahead(tmp_path, [TX, finish(("rate", 1))], [BY_YEAR], known, times=2)
+    assert b.text == a.text and b.calls == 0 and b.dollars == 0 and len(model.asked) == 3
+    assert len((tmp_path / "runs.jsonl").read_text().splitlines()) == 2  # both are in the log

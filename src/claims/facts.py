@@ -479,6 +479,7 @@ def _not_the_most(sentence: str, facts: list[Fact]) -> list[str]:
     known, found = {f.id: f for f in facts}, []
     marks = list(re.finditer(r"\[(F\d+)\]", sentence))
     for word in MOST.finditer(sentence):
+        place = re.search(r"\b(second|third|fourth|fifth|next)[- ]$", sentence[:word.start()], re.I)  # "the second-highest"
         if re.search(r"\b(?:fell|dropped|decreased|declined|rose|increased|grew|changed) (?:by )?$", sentence[:word.start()], re.I):
             continue  # "fell the most" is about a change
         near = next((m for m in marks if m.start() > word.end()), None) or next((m for m in reversed(marks) if m.end() < word.start()), None)
@@ -492,8 +493,13 @@ def _not_the_most(sentence: str, facts: list[Fact]) -> list[str]:
             found.append(f"The ranking is not by {f.measure.lower()}, so do not say who has the most or least of it.")
             continue
         value = lambda x: float(re.sub(r"[^\d.\-]", "", x.text) or 0)
-        end = (max if word["high"] else min)(map(value, same))
-        if value(f) != end:
+        order = sorted(set(map(value, same)), reverse=bool(word["high"]))
+        if place:
+            at = {"second": 1, "third": 2, "fourth": 3, "fifth": 4}.get(place[1].lower())
+            if at is not None and order[at:at + 1] != [value(f)]:
+                found.append(f"{f.id} is not the {place[1].lower()} {word[0].split()[-1].lower()} {f.measure.lower()}.")
+            continue
+        if value(f) != order[0]:
             found.append(f"{f.id} is not the {word[0].split()[-1].lower()} {f.measure.lower()}. Another group is.")
     return found
 
@@ -504,10 +510,15 @@ VAGUE = re.compile(r"\b(?:others?|rest|remaining)\b.*\b(?:between|rang\w+|within
 RANKS = re.compile(r"\b(highest|lowest|top|leads?|led|most|least|best|worst|first|last|ranged?|ranging|above all|followed by)\b", re.I)
 
 
+# Words in the name of a calculation that say nothing about what it measures.
+ORDINARY = set("of per the a an number and between in by for with from to than most least top bottom highest lowest first second third next "
+               "provider providers doctor doctors state states member members group groups amount total".split())
+
+
 def _swapped(sentence: str, facts: list[Fact]) -> list[str]:
     """Numbers told as another measure, as in "416 decided claims" when 416 were denied. Each number is matched with the
     words right after it, or else the last measure named before it. Only words that belong to one measure count."""
-    words = {n: set(re.findall(r"[a-z]+", n.lower())) - {"of", "per", "the", "a", "number"} for n in {f.measure for f in facts if f.measure}}
+    words = {n: set(re.findall(r"[a-z]+", n.lower())) - ORDINARY for n in {f.measure for f in facts if f.measure}}
     own = {n: w - set().union(*(v for k, v in words.items() if k != n)) for n, w in words.items()}
     known, found = {f.id: f for f in facts}, []
     marks = list(re.finditer(r"\[(F\d+)\]", sentence))

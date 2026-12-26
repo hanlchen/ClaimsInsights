@@ -46,7 +46,7 @@ def generate(db: Database) -> dict:
                 c["values"] = [_plain(r[0]) for r in db.run(
                     f"SELECT DISTINCT {name} FROM mart.{view} WHERE {name} IS NOT NULL ORDER BY 1").rows]
             elif text:
-                c["format"] = _format([r[0] for r in db.run(f"SELECT {name} FROM mart.{view} USING SAMPLE 500 ROWS (reservoir, 1)").rows if r[0]])
+                c["format"] = _format([r[0] for r in db.run(f"SELECT {name} FROM mart.{view} LIMIT 500").rows if r[0]])
             columns[name] = c
         found[view] = {"rows": rows, "columns": columns}
     return found

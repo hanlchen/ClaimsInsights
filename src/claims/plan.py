@@ -137,7 +137,8 @@ def rate_parts(expression: str) -> tuple[str, str] | None:
 class Catalog:
     """The metrics, groupings and values that exist. Built from the approved file and the data."""
 
-    def __init__(self, config: dict, db: Database):
+    def __init__(self, config: dict, db: Database, files: dict[str, str] | None = None):
+        files = files or db.files()
         self.config = config
         self.metrics = {}
         approved = {(m["source"], sqlglot.parse_one(m["expression"], read="duckdb").sql()) for m in config["metrics"].values() if "source" in m}
@@ -158,9 +159,9 @@ class Catalog:
                 rows = db.run(f"SELECT DISTINCT {column} FROM {source} WHERE {column} IS NOT NULL ORDER BY 1").rows
                 self.values[column] = [r[0] for r in rows]
         self.views = {v: {c: t for c, t, *_ in db.run(f"DESCRIBE mart.{v}").rows} for v in sorted(ALLOWED_VIEWS)}
-        self.guide = yaml.safe_load(COLUMNS_FILE.read_text())
+        self.guide = yaml.safe_load(files["columns"])
         self.all_columns = {c for columns in self.views.values() for c in columns}
-        self.data = data_catalog.load()
+        self.data = yaml.safe_load(files["catalog"])
         self.brands = data_catalog.drug_names(db)
         self.check = ValueCheck(self.data, self.brands, db)
         self.values_text = data_catalog.values_text(self.data, self.brands)

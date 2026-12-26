@@ -3,14 +3,20 @@
 It only shows what Assistant.ask() returns. Every rule and check is in src/claims."""
 
 import logging
+import os
 import re
+from collections import Counter
+from datetime import datetime, timedelta
 
 import altair as alt
 import streamlit as st
 
+from claims import health
+from claims.access import Visitor, visitor
 from claims.agents.graph import Answer, Asked, Assistant
 from claims.chart import Chart, chart_for
 from claims.plan import PERIOD_QUESTION
+from claims.runs import Runs
 
 BLUE, ORANGE, AQUA, RED, INK, GRAY, LINE = "#257de0", "#f47230", "#00b894", "#ec4647", "#191919", "#666666", "#e7e7e7"
 EXAMPLES = ["How many members had an inpatient stay in 2022?", "Which state had the highest medical cost in 2023?",
@@ -121,6 +127,8 @@ def show(a: Answer, number: int, last: bool):
                     st.markdown("Checks\n" + "\n".join(f"- {plain(f'{k}: {v}')}" for k, v in x["checks"].items()))
                 st.code(x["sql"], language="sql", wrap_lines=True)
             st.caption(plain(f"{a.calls} model calls, ${a.dollars:.4f}, {a.seconds} seconds"))
+    if a.run_id and a.status != "clarify":
+        report(a.run_id)
     buttons = st.empty()  # emptied at once when the next question starts
     if last and a.status == "clarify" and PERIOD_QUESTION in a.text:
         for column, period in zip(buttons.columns([1, 1, 1, 2.4, 2.4]), PERIODS):
@@ -129,7 +137,28 @@ def show(a: Answer, number: int, last: bool):
         buttons.button(f"Ask next: {plain(a.next_question)}", key=f"next-{number}", on_click=say, args=(a.next_question,))
 
 
+def report(run_id: str):
+    """Let the user say that an answer looks wrong. It goes to the monitoring page."""
+    s = st.session_state
+    sent = s.setdefault("reported", set())
+    if run_id in sent:
+        st.caption("Reported. Thank you.")
+        return
+    with st.popover("Looks wrong", icon=":material/flag:"):
+        note = st.text_input("What looks wrong?", key=f"note-{run_id}", max_chars=500)
+        if st.button("Send", key=f"send-{run_id}"):
+            s.assistant.runs.report(run_id, note, s.assistant.who)
+            sent.add(run_id)
+            st.rerun()
+
+
 # ---------- the page ----------
+
+@st.cache_resource
+def answers_given() -> dict:
+    """Answers to questions asked before, on the same data. Shared by everyone, because everyone sees the same data."""
+    return {}
+
 
 def say(text: str):
     st.session_state.said = text
@@ -152,7 +181,8 @@ def answer(said: str) -> Answer:
     s = st.session_state
     with st.status("Working on it", expanded=False) as status:
         try:
-            a = s.assistant.ask(said, s.get("asked"), lambda now: status.update(label=now), None if s.get("asked") else s.get("before"))
+            a = s.assistant.ask(said, s.get("asked"), lambda now: status.update(label=now), None if s.get("asked") else s.get("before"),
+                                answers_given())
         except Exception:
             logging.exception("The question could not be answered")
             a = Answer("stopped", "Something went wrong, so I have no answer. Please try again or ask it another way.")
@@ -163,12 +193,11 @@ def answer(said: str) -> Answer:
     return a
 
 
-def main():
-    st.set_page_config(page_title="Claims Insights", page_icon=":material/query_stats:", layout="centered")
+def chat():
     s = st.session_state
     try:
         if "assistant" not in s:
-            s.assistant = Assistant()
+            s.assistant = Assistant(who=s.visitor.who)
     except FileNotFoundError:
         st.error("The claims database has not been built yet. In the Terminal, run: uv run claims-build")
         st.stop()
@@ -207,4 +236,79 @@ def main():
         st.rerun()
 
 
-main()
+# ---------- monitoring, for admins ----------
+
+def monitoring():
+    st.title("Monitoring")
+    try:
+        runs, reports = Runs().since(7)
+    except Exception:
+        logging.exception("The run log cannot be read")
+        st.error("The run log cannot be read.")
+        return
+    found = health.checks()
+    for c in found:
+        if not c.ok:
+            st.error(plain(f"{c.name}: {c.says}"))
+    if all(c.ok for c in found):
+        st.success("All checks pass.")
+    today = datetime.now().astimezone().date()
+    day = lambda r: datetime.fromisoformat(r["at"]).astimezone().date()
+    times = sorted(r["seconds"] for r in runs if r["status"] == "answered" and r["model_calls"])
+    failed = [r for r in runs if r["status"] in health.FAILED]
+    st.markdown("**Last 7 days**")
+    for column, (name, value) in zip(st.columns(4), (("Questions", f"{len(runs)}"), ("Failed", f"{len(failed)}"),
+                                                    ("Middle answer time", f"{times[len(times) // 2]:.0f} s" if times else "none"),
+                                                    ("Model cost", f"${sum(r['dollars'] for r in runs):.2f}"))):
+        column.metric(name, value)
+    if runs:
+        count = Counter(map(day, runs))
+        days = [today - timedelta(days=n) for n in range(6, -1, -1)]
+        draw(Chart("columns", "Questions a day", [{"label": f"{d:%b} {d.day}", "series": "", "value": count[d], "shown": f"{count[d]}"} for d in days]))
+    said = {}
+    for r in reports:
+        said.setdefault(r["run_id"], []).append(r["note"] or "no note")
+    st.markdown("**Look at these**")
+    look = [r for r in reversed(runs) if r["id"] in said or r in failed][:30]
+    if not look:
+        st.caption("No question failed and none was reported.")
+    for r in look:
+        with st.expander(plain(f"{datetime.fromisoformat(r['at']).astimezone():%b %d %H:%M} {'reported' if r['id'] in said else r['status']}: {r['question'][:90]}")):
+            for note in said.get(r["id"], []):
+                st.info(plain(f"Reported: {note}"))
+            st.markdown(plain(r["text"]))
+            for x in r["steps"]:
+                st.code(x["sql"], language="sql", wrap_lines=True)
+            st.caption(plain(f"{r['calls']} model calls, ${r['dollars']:.4f}, {r['seconds']} seconds, data version {r.get('data_version')}"))
+
+
+# ---------- who may come in ----------
+
+def let_in() -> Visitor:
+    try:
+        secrets = {k: st.secrets[k] for k in ("auth", "people") if k in st.secrets}
+    except FileNotFoundError:
+        secrets = {}
+    v = visitor(secrets, st.user.to_dict() if secrets.get("auth") else {}, os.environ.get("CLAIMS_DATABASE_URL"))
+    if not v.may_ask:
+        st.title("Claims Insights")
+        if v.problem == "sign_in":
+            st.write("Sign in to ask questions.")
+            st.button("Sign in", on_click=st.login, type="primary")
+        elif v.problem == "not_allowed":
+            st.error("This account has not been invited. Ask the owner of this page for access.")
+            st.button("Sign in with another account", on_click=st.logout)
+        else:
+            st.error("Sign-in has not been set up, so this page is closed.")
+        st.stop()
+    if secrets.get("auth"):
+        st.sidebar.button("Sign out", on_click=st.logout, width="stretch")
+    return v
+
+
+st.set_page_config(page_title="Claims Insights", page_icon=":material/query_stats:", layout="centered")
+st.session_state.visitor = let_in()
+pages = [st.Page(chat, title="Ask", icon=":material/chat:", default=True)]
+if st.session_state.visitor.admin:
+    pages.append(st.Page(monitoring, title="Monitoring", icon=":material/monitor_heart:"))
+st.navigation(pages, position="sidebar" if len(pages) > 1 else "hidden").run()

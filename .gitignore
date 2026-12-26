@@ -6,3 +6,6 @@ logs/
 *.tfstate*
 .terraform/
 .DS_Store
+.streamlit/secrets.toml
+*.tfvars
+*.tfplan

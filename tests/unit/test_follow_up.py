@@ -508,3 +508,14 @@ def test_a_false_largest_change_is_refused():
     assert bad(f"The largest drop was in Blue, from [{of('Blue', '2021')}] to [{of('Blue', '2023')}].")
     assert not bad(f"The largest increase was in Green, by [{of('Green', '2021 to 2022')}].") and not bad(f"Blue saw a drop of [{of('Blue', '2021 to 2022')}].")
     assert not F._not_the_most(f"Red fell the most, from [{of('Red', '2021')}] to [{of('Red', '2023')}].", facts)
+
+
+def test_second_highest_is_not_a_claim_to_be_the_highest():
+    paid = F.Measure("medical_paid", "Medical paid", "dollars")
+    facts = F.build([paid], ["state"], [("Ohio", 900.0), ("Texas", 700.0)], {})
+    facts += [F.Fact("F3", "difference in paid amount between top and second state", "$200", measure="difference in paid amount between top and second state")]
+    scope = F.Scope([2022], [])
+    assert not F.problems_with("Ohio was paid the most, with [F1]. The second-highest state, Texas, was paid [F2].", facts, scope, [])
+    assert F.problems_with("Texas had the highest medical paid, at [F2].", facts, scope, [])
+    three = F.build([paid], ["state"], [("Ohio", 900.0), ("Texas", 700.0), ("Utah", 100.0)], {})
+    assert F._not_the_most("Utah had the second-highest medical paid, at [F3].", three) and not F._not_the_most("Utah had the third highest medical paid, at [F3].", three)

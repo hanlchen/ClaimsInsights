@@ -4,14 +4,14 @@ import json
 import os
 import re
 import time
-import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Literal, TypedDict
 
 os.environ["LANGSMITH_TRACING"] = os.environ["LANGCHAIN_TRACING_V2"] = "false"  # nothing leaves the machine
 
+import yaml  # noqa: E402
 from langgraph.graph import END, START, StateGraph  # noqa: E402
 
 from claims import facts as F, follow_up  # noqa: E402
@@ -21,12 +21,12 @@ from claims.agents.model import BedrockModel, LimitReached, ModelFailed, Usage, 
 from claims.build_sql import grouped, metric_sql  # noqa: E402
 from claims.ledger import LedgerError, OverBudget  # noqa: E402
 from claims.lineage import CannotTrace, claims_behind  # noqa: E402
+from claims.runs import RUN_LOG, Runs  # noqa: E402
 from claims.follow_up import Before, Restated  # noqa: E402
 from claims.plan import CHANGES, DATA_RULES, FUTURE, JUDGMENT, MONEY_WORDS, PERIOD_QUESTION, WHY, YEARS, Catalog, Part, Plan, Strict  # noqa: E402
 from claims.safety.database import Database, QueryFailed, Result  # noqa: E402
 from claims.safety.sql_guard import UnsafeSQL, check, without_spare_bracket, views_used, without_order  # noqa: E402
 
-RUN_LOG = metrics.ROOT / "logs" / "runs.jsonl"
 MAX_RETRIES = 2
 NOTHING = "Nothing in the data matches all of these conditions together, although each one matches something by itself."
 WITHIN_DAYS = re.compile(r"\bwithin (\d+|a|one|two|three|seven|ten|thirty) (days?|weeks?)\b", re.I)
@@ -41,6 +41,10 @@ KEPT = {"action", "metrics", "custom_request", "years", "group_by", "filters", "
 
 CHANGED = re.compile(r"\b(?:chang(?:e|ed|es|ing)|trend\w*|rose|risen|rise|fell|fallen|fall|dropp?(?:ed)?|gr[eo]wn?|increas(?:e|ed)|decreas(?:e|ed)|declined?|year over year|over time)\b", re.I)
 TOGETHER = re.compile(r"\b(?:combined|together|in total|altogether)\b", re.I)
+
+
+AHEAD = ThreadPoolExecutor(max_workers=4, thread_name_prefix="writer")
+KEEP_ANSWERS = 200
 
 
 class SQLReply(Strict):
@@ -157,6 +161,8 @@ class Answer:
     read_as: str = ""           # for a follow-up: the full question it was read as
     requests: list[dict] = field(default_factory=list)  # the settings of each step used, for the next follow-up
 
+    run_id: str = ""            # its row in the run log
+
     def before(self) -> Before:
         """What a follow-up to this answer needs."""
         return Before(self.question, " ".join([self.text, *self.points]), self.rows[:10], self.requests)
@@ -177,18 +183,26 @@ def as_data(value) -> str:
 
 
 class Assistant:
-    def __init__(self, model=None, db: Database | None = None, log: Path = RUN_LOG):
+    def __init__(self, model=None, db: Database | None = None, log: Path = RUN_LOG, who: str = ""):
         self.db = db or Database()
         self.model = model or BedrockModel()
-        self.catalog = Catalog(metrics.load(), self.db)
-        self.log = log
+        self.version = None
+        self._use_newest_data()
+        self.runs, self.who = Runs(log), who  # who: a code for the person asking. Empty for a test
         self.limits = load_config()["limits"]
+
+    def _use_newest_data(self) -> None:
+        """When new data has been published, read its catalog, column meanings and formulas before the next question."""
+        if (version := self.db.version()) != self.version:
+            files = self.db.files()
+            self.catalog, self.version = Catalog(yaml.safe_load(files["metrics"]), self.db, files), version
 
     # ---------- entry point ----------
 
     def ask(self, question: str, earlier: Asked | None = None, progress: Callable[[str], None] = lambda s: None,
-            before: Before | None = None) -> Answer:
-        """earlier: this is the reply to a question the app asked. before: this may be a follow-up to the last answer."""
+            before: Before | None = None, known: dict | None = None) -> Answer:
+        """earlier: this is the reply to a question the app asked. before: this may be a follow-up to the last answer.
+        known: answers given before, to the same question on the same data. A follow-up is always worked out again."""
         started = time.monotonic()
         usage = Usage(calls=earlier.calls, dollars=earlier.dollars) if earlier else Usage()
         trace: list[dict] = []
@@ -197,6 +211,17 @@ class Assistant:
         if earlier:
             state["question"] = (f"{earlier.question}\n(You asked: {earlier.clarification}\nThe user replied: {question})")
         read_as = ""
+        try:
+            self._use_newest_data()
+        except QueryFailed as e:
+            answer = Answer("stopped", f"The data cannot be read right now, so I have no answer. {e}", question=state["question"])
+            self._save(state["question"], answer, usage)
+            return answer
+        key = f"{self.version} " + " ".join(state["question"].lower().split())
+        if known is not None and not before and key in known:
+            answer = replace(known[key], calls=0, dollars=0.0, seconds=round(time.monotonic() - started, 1), trace=[{"step": "answered_before"}])
+            self._save(state["question"], answer, usage)
+            return answer
         try:
             if question and before and not earlier:
                 progress("Reading the follow-up")
@@ -217,6 +242,10 @@ class Assistant:
         answer.question, answer.read_as = state["question"], read_as
         answer.seconds, answer.trace = round(time.monotonic() - started, 1), trace
         self._save(state["question"], answer, usage)
+        if known is not None and not before and answer.status == "answered":
+            while len(known) >= KEEP_ANSWERS:
+                known.pop(next(iter(known)), None)
+            known[key] = answer
         return answer
 
     def _read_follow_up(self, said: str, before: Before, usage: Usage, trace: list) -> tuple[str, str]:
@@ -300,8 +329,40 @@ class Assistant:
 
     # ---------- steps ----------
 
+    def _start_writing(self, state: State, usage: Usage) -> None:
+        """While the Planner decides whether the steps done are enough, write the answer as if they are. It saves the wait, and
+        the draft is only used if the Planner then finishes with exactly these steps. It goes through every check all the same."""
+        steps = state["steps"]
+        if not getattr(self.model, "works_ahead", False) or not steps or any(x.problem for x in steps) or state.get("plan_problem") \
+                or ASKS_CAUSE.search(state["question"]) and not any(x.is_why for x in steps) or not self._room(usage, 2):
+            return
+        used = self._with_ranking([x.number for x in steps], steps)
+        own = Usage(calls=usage.calls + 1, dollars=usage.dollars)
+        before = (own.calls, own.dollars)
+        work = AHEAD.submit(self.write, {"question": state["question"], "steps": list(steps), "used": used}, own)
+        usage.ahead = (used, work, own, before)
+
+    @staticmethod
+    def _written_ahead(state: State, usage: Usage) -> dict | None:
+        """The draft written in advance, if it is for the steps the Planner chose. Its cost counts either way."""
+        if not usage.ahead:
+            return None
+        (used, work, own, before), usage.ahead = usage.ahead, None
+        if used != state["used"] or state.get("unanswered"):
+            work.add_done_callback(lambda w: w.exception())  # not needed. The ledger has its cost
+            return None
+        try:
+            found = work.result()
+        except (LimitReached, OverBudget, LedgerError, ModelFailed):
+            return None  # write it in the normal way
+        usage.calls, usage.dollars = usage.calls + own.calls - before[0], usage.dollars + own.dollars - before[1]
+        usage.input_tokens, usage.output_tokens = usage.input_tokens + own.input_tokens, usage.output_tokens + own.output_tokens
+        usage.log += own.log
+        return found
+
     def plan(self, state: State, usage: Usage) -> dict:
         """Choose the next action. Code decides whether it may be done."""
+        self._start_writing(state, usage)
         steps, question = state["steps"], state["question"]
         with_result = [x.number for x in steps if not x.problem]
         out_of_room = len(steps) >= self.limits["steps_per_question"] or not self._room(usage, 1)
@@ -884,6 +945,8 @@ class Assistant:
         return facts
 
     def write(self, state: State, usage: Usage) -> dict:
+        if "draft" not in state and (ready := self._written_ahead(state, usage)):
+            return ready
         used, update = self._used(state), {}
         if "facts" not in state:
             update = {"facts": self._facts(used)}
@@ -1075,9 +1138,5 @@ class Assistant:
                       requests=[x.plan.model_dump(include=KEPT) for x in used])
 
     def _save(self, question: str, answer: Answer, usage: Usage):
-        self.log.parent.mkdir(parents=True, exist_ok=True)
-        row = {"id": uuid.uuid4().hex, "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-               **asdict(answer), "question": question, "model_calls": usage.log,
-               "input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens}
-        with open(self.log, "a") as f:
-            f.write(json.dumps(row, default=str) + "\n")
+        answer.run_id = self.runs.add({**asdict(answer), "question": question, "data_version": self.version, "model_calls": usage.log,
+                                       "input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens}, self.who)

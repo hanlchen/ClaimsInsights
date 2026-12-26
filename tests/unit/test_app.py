@@ -1,6 +1,8 @@
 """The chart choice and the page, with scripted model replies. Costs nothing."""
 
 
+import json
+
 import pytest
 from streamlit.testing.v1 import AppTest
 
@@ -10,6 +12,7 @@ from claims.agents.model import NotSignedIn
 from claims.chart import chart_for, number
 from claims.metrics import ROOT
 from claims.plan import PERIOD_QUESTION
+from claims.runs import Runs
 from claims.safety.database import DATABASE
 from test_graph import Script, plan
 
@@ -67,7 +70,7 @@ def page(monkeypatch, tmp_path):
     def go(*replies):
         script = Script(*replies)
         monkeypatch.setattr(graph, "BedrockModel", lambda: script)
-        monkeypatch.setattr(Assistant.__init__, "__defaults__", (None, None, tmp_path / "runs.jsonl"))
+        monkeypatch.setattr(Assistant.__init__, "__defaults__", (None, None, tmp_path / "runs.jsonl", ""))
         at = AppTest.from_file(PAGE, default_timeout=30).run()
         assert not at.exception
         return at, script
@@ -107,3 +110,39 @@ def test_a_new_conversation_forgets_the_last_one(page):
     at.chat_input[0].set_value("Denial rate in 2022?").run()
     next(b for b in at.button if b.label == "New conversation").click().run()
     assert "Expired" not in words(at) and any("inpatient stay" in b.label for b in at.button)
+
+
+def test_an_answer_can_be_reported_as_wrong(page, tmp_path):
+    at, _ = page(NotSignedIn("Expired."))
+    at.chat_input[0].set_value("Denial rate in 2022?").run()
+    at.text_input[0].set_value("Too low").run()
+    next(b for b in at.button if b.label == "Send").click().run()
+    said = json.loads((tmp_path / "reports.jsonl").read_text())
+    asked = json.loads((tmp_path / "runs.jsonl").read_text())
+    assert not at.exception and "Reported" in words(at) and said["note"] == "Too low" and said["run_id"] == asked["id"] and asked["who"] == "local"
+
+
+def test_the_page_is_closed_when_the_data_is_on_a_server_and_sign_in_is_not_set_up(monkeypatch):
+    monkeypatch.setenv("CLAIMS_DATABASE_URL", "postgresql://claims_reader@db.example.com/claims")
+    at = AppTest.from_file(PAGE, default_timeout=30).run()
+    assert "closed" in at.error[0].value and not at.chat_input and not at.exception
+
+
+def test_with_sign_in_set_up_nothing_is_shown_before_it():
+    at = AppTest.from_file(PAGE, default_timeout=30)
+    at.secrets["auth"] = {"client_id": "x"}
+    at.run()
+    assert [b.label for b in at.button] == ["Sign in"] and not at.chat_input and not at.exception
+
+
+def test_the_monitoring_page_shows_failures_and_reports(monkeypatch, tmp_path):
+    log = Runs(tmp_path / "runs.jsonl")
+    row = {"status": "answered", "seconds": 9.0, "dollars": 0.01, "question": "Good one", "model_calls": [{}], "text": "5", "steps": [], "calls": 3}
+    log.add(row, "local"), log.add({**row, "status": "stopped", "question": "Broken one"}, "local")
+    log.report(log.add({**row, "question": "Odd one"}, "local"), "too high", "local")
+    monkeypatch.setattr(Runs.__init__, "__defaults__", (tmp_path / "runs.jsonl",))
+    code = "import runpy, streamlit as st\nst.navigation = lambda *a, **k: type('N', (), {'run': lambda s: None})()\nrunpy.run_path(%r)['monitoring']()" % PAGE
+    at = AppTest.from_string(code, default_timeout=30).run()
+    shown = " ".join(e.label for e in at.expander).replace("\\", "")
+    assert not at.exception and at.metric[0].value == "3" and "Broken one" in shown and "Odd one" in shown and "Good one" not in shown
+    assert any("reported as wrong" in e.value for e in at.error)

@@ -1,6 +1,9 @@
 """What each pinned source file must look like, and the type of every column."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+import yaml
 
 REVISION = "7309ddb30e67468748b7aa9182d8517fe28c2f9c"
 BASE_URL = f"https://huggingface.co/datasets/xpertsystems/hlt008-sample/resolve/{REVISION}"
@@ -86,3 +89,9 @@ SOURCES = (
         | _all("FLAG", "adherence_flag_pdc80"),
     ),
 )
+
+# After an approved update (claims-update), the size and checksum of each file come from here.
+PINS = Path(__file__).resolve().parents[3] / "config" / "sources.yml"
+if PINS.exists():
+    _pins = yaml.safe_load(PINS.read_text())
+    SOURCES = tuple(replace(s, **_pins.get(s.name, {})) for s in SOURCES)

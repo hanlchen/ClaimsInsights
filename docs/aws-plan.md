@@ -1,0 +1,55 @@
+# AWS plan for A9
+
+Status: **waiting for Han's approval. Nothing has been created.** The files are in `infra/` and pass `terraform validate`. That does not prove AWS will accept them; `terraform plan` is the next test.
+
+## What it creates
+
+| Part | What | Cost for 7 days |
+|---|---|---|
+| Server | Lightsail, 2 GB, Ubuntu, `us-east-2`, with a fixed address | $2.71 |
+| Database | PostgreSQL 17 on RDS, smallest size, 20 GB, encrypted, not reachable from the internet | $3.22 |
+| Sign-in | Amazon Cognito, by invitation only | $0 expected. Price still to be checked |
+| Alerts | One CloudWatch alarm and one SNS email topic | $0 to about $0.10 |
+| Budget alert | Email at $5 and $10, before credits, for Lightsail and RDS | $0 |
+| AWS user for the server | May call the one model and report its health. Nothing else | $0 |
+| **Total** | | **about $6, from credit** |
+
+Model use is separate. The spending limit of $15 counts everything since the start, so check what is left before the week begins.
+
+## How it fits together
+
+```
+Browser --HTTPS, sign-in--> Lightsail server (Caddy, app) --private--> RDS PostgreSQL (claims, run log)
+                                   |--> Bedrock (one model)
+                                   |--> every 5 minutes: "healthy" --> alarm --> email
+```
+
+- **Address:** a free name made from the server's address, such as `1-2-3-4.sslip.io`, with an automatic certificate.
+- **If the server goes silent**, the alarm treats that as unhealthy and sends the email within about 15 minutes.
+- **SSH** is open only to Han's address.
+
+## What Han does by hand
+
+1. Sign in: `aws login --profile claims-admin`
+2. Let Lightsail reach the database's network: `aws lightsail peer-vpc --region us-east-2 --profile claims-admin`. This is a setting for the whole account and region. It opens nothing by itself; the database still accepts only this server.
+3. Run `terraform plan`, read it, then `terraform apply`. Type the database password when asked. It is not stored in the Terraform state.
+4. Create the server user's key and put it on the server. Set the passwords of `claims_reader` and `claims_logger`.
+5. Invite people in Cognito, and confirm the alert email.
+
+## Good to know
+
+- The sign-in client's secret will be in the local Terraform state file. Git ignores that file. Do not share it.
+- **Not tested yet:** whether the Free plan allows each part, Cognito with this page (sign-in was tested with a stand-in service), and PostgreSQL 17 (local tests ran on 14).
+- The scripts that install the app on the server are written after A9, because they can only be tested there.
+
+## If more people use it
+
+| Step | When | What changes |
+|---|---|---|
+| 1. Bigger server | The page feels slow | 4 GB instead of 2 GB. No code change |
+| 2. Higher model quota | AWS answers "too many requests". Seen at about 3 test scripts at once | Ask AWS. This limit is likely to come before the server's |
+| 3. Several servers | One is not enough, or it must stay up when one fails | A load balancer in front. The spending record must first move from a file to PostgreSQL. The claims and run log are already shared |
+
+## End of the week
+
+Save the run log to the Mac, then Han runs `terraform destroy`, undoes step 2 with `aws lightsail unpeer-vpc`, deletes the user's key, and checks that nothing is left. Delete date: 7 days after `apply`, set at A9.
