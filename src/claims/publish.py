@@ -19,7 +19,8 @@ from claims.safety.database import DATABASE, Database
 from claims.safety.sql_guard import ALLOWED_VIEWS
 
 READER = "claims_reader"
-KINDS = {"VARCHAR": "text", "DOUBLE": "double precision"}
+# Text sorts by character code, as in the local file. Otherwise the server's language setting decides, and ties and lists change order.
+KINDS = {"VARCHAR": 'text COLLATE "C"', "DOUBLE": "double precision"}
 
 
 def _prepare(con) -> None:

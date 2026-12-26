@@ -46,3 +46,11 @@ def test_both_databases_give_the_same_totals():
 def test_a_slow_query_is_stopped():
     with pytest.raises(QueryFailed, match="stopped after 0.2 seconds"):
         Database().run("SELECT count(*) FROM mart.fact_medical_claim a, mart.fact_medical_claim b, mart.fact_medical_claim c", timeout=0.2)
+
+
+@needs_postgres
+def test_text_sorts_as_in_the_local_file_whatever_the_language_of_the_server():
+    with psycopg.connect(ADDRESS) as con:
+        rows = con.execute("SELECT a.attrelid::regclass::text, attname, collname FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_collation l "
+                           "ON l.oid = attcollation WHERE relnamespace = 'mart'::regnamespace AND relkind = 'r' AND relname <> 'about'").fetchall()
+    assert rows and {r[2] for r in rows} == {"C"}
